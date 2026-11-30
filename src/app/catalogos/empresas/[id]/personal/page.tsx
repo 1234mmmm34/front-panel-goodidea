@@ -20,6 +20,7 @@ import { ModalConfirmarEliminar } from "@/components/ui/ModalConfirmarEliminar";
 import { ModalNuevoAlumno } from "@/components/personal/ModalNuevoAlumno";
 import { ModalCargaMasivaPersonal } from "@/components/personal/ModalCargaMasivaPersonal";
 import { ModalCargaMasivaHistorial } from "@/components/personal/ModalCargaMasivaHistorial";
+import { ModalNuevoRegistroHistorial } from "@/components/personal/ModalNuevoRegistroHistorial";
 import { ModalEvaluacionAlumno } from "@/components/personal/ModalEvaluacionAlumno";
 import { ModalConfirmarMarcarEntregables } from "@/components/personal/ModalConfirmarMarcarEntregables";
 import { TarjetasResumenHistorial } from "@/components/personal/TarjetasResumenHistorial";
@@ -91,6 +92,7 @@ export default function CatalogosPersonalPage() {
   const [alumnosModalEvaluacion, setAlumnosModalEvaluacion] = useState<HistorialAlumno[]>([]);
   const [guardandoEntregables, setGuardandoEntregables] = useState<Set<string>>(new Set());
   const [modalCargaHistorialAbierto, setModalCargaHistorialAbierto] = useState<boolean>(false);
+  const [modalNuevoRegistroHistorialAbierto, setModalNuevoRegistroHistorialAbierto] = useState<boolean>(false);
 
   // Filtro de rango de fechas para historial
   const [fechaInicio, setFechaInicio] = useState<string>("");
@@ -707,18 +709,31 @@ export default function CatalogosPersonalPage() {
               </div>
             )}
 
-            {/* Botón Carga Masiva en vista Historial */}
+            {/* Botones Nuevo Registro y Carga Masiva en vista Historial */}
             {vista === "historial" && (
-              <button
-                type="button"
-                className="btn btn-outline"
-                onClick={() => setModalCargaHistorialAbierto(true)}
-                style={{ height: "32px", fontSize: "13px", padding: "0 14px", display: "inline-flex", alignItems: "center", gap: "6px" }}
-                title="Carga masiva de historial desde Excel"
-              >
-                <FileSpreadsheet size={16} />
-                <span>Carga masiva</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setModalNuevoRegistroHistorialAbierto(true)}
+                  style={{ height: "32px", fontSize: "13px", padding: "0 14px", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                  title="Nuevo registro en historial"
+                >
+                  <Plus size={16} />
+                  <span>Nuevo registro</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setModalCargaHistorialAbierto(true)}
+                  style={{ height: "32px", fontSize: "13px", padding: "0 14px", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                  title="Carga masiva de historial desde Excel"
+                >
+                  <FileSpreadsheet size={16} />
+                  <span>Carga masiva</span>
+                </button>
+              </>
             )}
 
             {/* Botones sólo visibles en la vista Catálogo */}
@@ -1297,6 +1312,18 @@ export default function CatalogosPersonalPage() {
         idEmpresa={idEmpresa}
         onCerrar={() => setModalCargaHistorialAbierto(false)}
         onImportacionExitosa={() => {
+          setSeleccionados(new Map());
+          cargarHistorial();
+          cargarResumen();
+        }}
+      />
+
+      {/* Modal Nuevo Registro (Historial) */}
+      <ModalNuevoRegistroHistorial
+        abierto={modalNuevoRegistroHistorialAbierto}
+        idEmpresa={idEmpresa}
+        onCerrar={() => setModalNuevoRegistroHistorialAbierto(false)}
+        onGuardadoExitoso={() => {
           setSeleccionados(new Map());
           cargarHistorial();
           cargarResumen();

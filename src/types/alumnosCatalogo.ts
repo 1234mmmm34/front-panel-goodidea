@@ -163,4 +163,25 @@ export interface CargaHistorialCursoResultado {
   Errores: { i_Renglon: number; v_Nomina: string | null; v_Motivo: string }[];
 }
 
+export interface CursoAltaHistorial {
+  i_CveServAgendaDet: number;
+  d_FechaInicio: string | null;
+  v_Curso: string;
+  v_NoCotizacionGI: string | null;
+  v_NoOrdenCompraCliente: string | null;
+  i_NumAlumnos: number | null; // cupo; null = sin límite
+  i_Inscritos: number;
+  Entregables: { i_CveAgendaEntregable: number; v_Entregable: string }[];
+}
+
+export interface HistorialAlumnoPostDto {
+  i_CveServAgendaDet: number;
+  v_Nomina: string;
+  b_Asistio: boolean | null;
+  v_EvTeorica: string | null;
+  v_EvPractica: string | null;
+  v_EvFinal: "APROBADO" | "NO APROBADO" | null;
+  Entregables: { i_CveAgendaEntregable: number; b_Entregado: boolean }[];
+}
+
 

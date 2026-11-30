@@ -1,3 +1,4 @@
+import axios from "axios";
 import { apiClient } from "@/lib/api-client";
 import {
   AlumnoCatalogo,
@@ -9,6 +10,8 @@ import {
   HistorialAlumnoPutDto,
   HistorialResumenDto,
   CursoHistorial,
+  CursoAltaHistorial,
+  HistorialAlumnoPostDto,
   CargaHistorialPayload,
   CargaHistorialResultado,
 } from "@/types/alumnosCatalogo";
@@ -335,6 +338,65 @@ export const AlumnosCatalogoService = {
     } catch (err: any) {
       console.error("[AlumnosCatalogoService.postCargaMasivaHistorial] Error:", err);
       throw err;
+    }
+  },
+
+  /**
+   * 3.12 Cursos disponibles para alta individual en historial
+   * GET api/alumnos/historial/cursos-alta/empresa/{i_CveEmpresa}
+   */
+  async getCursosAltaHistorial(
+    i_CveEmpresa: number,
+    params?: { fechaInicio?: string; fechaFin?: string }
+  ): Promise<CursoAltaHistorial[]> {
+    try {
+      const queryParams: Record<string, string> = {};
+      if (params?.fechaInicio && params.fechaInicio.trim()) {
+        queryParams.fechaInicio = params.fechaInicio.trim();
+      }
+      if (params?.fechaFin && params.fechaFin.trim()) {
+        queryParams.fechaFin = params.fechaFin.trim();
+      }
+
+      const resp = await apiClient.get<CursoAltaHistorial[]>(
+        `alumnos/historial/cursos-alta/empresa/${i_CveEmpresa}`,
+        { params: queryParams }
+      );
+      return Array.isArray(resp.data) ? resp.data : [];
+    } catch (err: unknown) {
+      console.error("[AlumnosCatalogoService.getCursosAltaHistorial] Error:", err);
+      throw err;
+    }
+  },
+
+  /**
+   * 3.13 Alta individual de alumno en historial
+   * POST api/alumnos/historial
+   */
+  async postHistorialAlumno(
+    dto: HistorialAlumnoPostDto
+  ): Promise<{ exito: boolean; status: number; data?: { exito: boolean; i_CveAlumnoAgenda: number }; error?: string }> {
+    try {
+      const resp = await apiClient.post<{ exito: boolean; i_CveAlumnoAgenda: number }>(
+        "alumnos/historial",
+        dto
+      );
+      return { exito: true, status: resp.status, data: resp.data };
+    } catch (err: unknown) {
+      if (axios.isAxiosError(err)) {
+        const status = err.response?.status || 500;
+        const errorMsg =
+          err.response?.data?.error ||
+          err.response?.data?.mensaje ||
+          err.response?.data?.message ||
+          "Error al registrar al alumno en el historial.";
+        return { exito: false, status, error: errorMsg };
+      }
+      return {
+        exito: false,
+        status: 500,
+        error: "Error al registrar al alumno en el historial.",
+      };
     }
   },
 };

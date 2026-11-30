@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import {
   format,
   addMonths,
@@ -38,6 +39,7 @@ interface DateRangePickerPopoverProps {
   onLimpiar?: () => void;
   className?: string;
   style?: React.CSSProperties;
+  enPortal?: boolean;
 }
 
 export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
@@ -48,9 +50,15 @@ export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
   onLimpiar,
   className,
   style,
+  enPortal = false,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [portalPos, setPortalPos] = useState<{ top: number; left: number }>({
+    top: 0,
+    left: 0,
+  });
 
   // Parse initial dates or fallback to today
   const initStart = fechaInicio ? parseISO(fechaInicio) : new Date();
@@ -79,10 +87,49 @@ export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
     }
   }, [isOpen, fechaInicio, fechaFin]);
 
+  const actualizarPosicionPortal = useCallback(() => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+
+    const anchoPopover = popoverRef.current?.offsetWidth || 700;
+    const alturaPopover = popoverRef.current?.offsetHeight || 420;
+
+    let top = rect.bottom + 8;
+    if (top + alturaPopover > window.innerHeight - 8) {
+      top = Math.max(8, rect.top - alturaPopover - 8);
+    }
+
+    const left = Math.max(
+      8,
+      Math.min(rect.left, window.innerWidth - anchoPopover - 8)
+    );
+    setPortalPos({ top, left });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (isOpen && enPortal) {
+      actualizarPosicionPortal();
+    }
+  }, [isOpen, enPortal, actualizarPosicionPortal]);
+
+  useEffect(() => {
+    if (!isOpen || !enPortal) return;
+    window.addEventListener("scroll", actualizarPosicionPortal, true);
+    window.addEventListener("resize", actualizarPosicionPortal);
+    return () => {
+      window.removeEventListener("scroll", actualizarPosicionPortal, true);
+      window.removeEventListener("resize", actualizarPosicionPortal);
+    };
+  }, [isOpen, enPortal, actualizarPosicionPortal]);
+
   // Click outside listener to close
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (
+        !containerRef.current?.contains(target) &&
+        !popoverRef.current?.contains(target)
+      ) {
         setIsOpen(false);
       }
     }
@@ -359,23 +406,25 @@ export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
       </button>
 
       {/* Popover Dropdown Card */}
-      {isOpen && (
-        <div
-          style={{
-            position: "absolute",
-            top: "calc(100% + 8px)",
-            left: 0,
-            zIndex: 99999,
-            backgroundColor: "#ffffff",
-            borderRadius: "16px",
-            border: "1px solid #e2e8f0",
-            boxShadow: "0 20px 45px -10px rgba(0, 0, 0, 0.15)",
-            display: "flex",
-            flexDirection: "column",
-            overflow: "hidden",
-            minWidth: "700px",
-          }}
-        >
+      {isOpen && (() => {
+        const popoverCard = (
+          <div
+            ref={popoverRef}
+            style={{
+              position: enPortal ? "fixed" : "absolute",
+              top: enPortal ? `${portalPos.top}px` : "calc(100% + 8px)",
+              left: enPortal ? `${portalPos.left}px` : 0,
+              zIndex: 99999,
+              backgroundColor: "#ffffff",
+              borderRadius: "16px",
+              border: "1px solid #e2e8f0",
+              boxShadow: "0 20px 45px -10px rgba(0, 0, 0, 0.15)",
+              display: "flex",
+              flexDirection: "column",
+              overflow: "hidden",
+              minWidth: "700px",
+            }}
+          >
           {/* Main Body: Presets + Calendars */}
           <div style={{ display: "flex", flexDirection: "row" }}>
             {/* Presets Sidebar */}
@@ -641,7 +690,12 @@ export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
           </div>
         </div>
       </div>
-    )}
+        );
+
+        return enPortal && typeof document !== "undefined"
+          ? createPortal(popoverCard, document.body)
+          : popoverCard;
+      })()}
   </div>
   );
 };
