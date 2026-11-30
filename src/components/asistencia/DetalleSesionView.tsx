@@ -590,6 +590,21 @@ export const DetalleSesionView: React.FC<Props> = ({
                     >
                       {al.v_Nombre || "Sin nombre"}
                     </span>
+                    {al.b_PendienteInscripcion && (
+                      <span
+                        title="Inscripción pendiente de sincronizar"
+                        style={{
+                          fontSize: "10px",
+                          fontWeight: 600,
+                          color: "#1d4ed8",
+                          backgroundColor: "#dbeafe",
+                          padding: "1px 6px",
+                          borderRadius: "999px",
+                        }}
+                      >
+                        Por sincronizar
+                      </span>
+                    )}
                     {enCola && (
                       <span
                         title="Pendiente de sincronizar"

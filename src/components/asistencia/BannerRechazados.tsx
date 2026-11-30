@@ -1,10 +1,10 @@
 "use client";
 
 import React from "react";
-import type { AsistenciaResultado, AsistenciaSesion } from "@/types/asistencia";
+import type { AsistenciaRechazoItem, AsistenciaSesion } from "@/types/asistencia";
 
 interface Props {
-  rechazados: AsistenciaResultado[];
+  rechazados: AsistenciaRechazoItem[];
   sesiones: AsistenciaSesion[];
   onCerrar: () => void;
 }
@@ -16,7 +16,13 @@ export const BannerRechazados: React.FC<Props> = ({
 }) => {
   if (rechazados.length === 0) return null;
 
-  const describirRegistro = (r: AsistenciaResultado): string => {
+  const describirRegistro = (r: AsistenciaRechazoItem): string => {
+    if (r.tipo === "inscripcion") {
+      const nombre = r.v_Nombre || r.v_Nomina || "Alumno";
+      const curso = r.v_Servicio || (r.i_CveServAgendaDet ? `Curso #${r.i_CveServAgendaDet}` : "Curso");
+      return `Inscripción · ${nombre} (${curso})`;
+    }
+
     const sesion = sesiones.find(
       (s) => s.i_CveAgendaDetalle === r.i_CveAgendaDetalle
     );
@@ -100,7 +106,11 @@ export const BannerRechazados: React.FC<Props> = ({
         }}
       >
         {rechazados.map((r, idx) => (
-          <li key={`${r.i_CveAlumnoAgenda}-${r.i_CveAgendaDetalle}-${idx}`}>
+          <li
+            key={`${r.tipo}-${r.i_CveAlumnoAgenda ?? r.v_Nomina ?? idx}-${
+              r.i_CveAgendaDetalle ?? r.i_CveServAgendaDet ?? idx
+            }-${idx}`}
+          >
             <strong>{describirRegistro(r)}:</strong>{" "}
             {r.v_Motivo || "Rechazado sin motivo especificado"}
           </li>

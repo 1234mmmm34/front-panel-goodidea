@@ -1,18 +1,24 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, UserPlus } from "lucide-react";
 import { useNetwork } from "@/context/NetworkContext";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { BannerRechazados } from "@/components/asistencia/BannerRechazados";
 import { CursoAsistenciaCard } from "@/components/asistencia/CursoAsistenciaCard";
 import { DetalleSesionView } from "@/components/asistencia/DetalleSesionView";
+import { ModalAgregarAlumnoCurso } from "@/components/asistencia/ModalAgregarAlumnoCurso";
 import {
+  aplicarRegistrosOkEnSesiones,
+  aplicarResultadoInscripcionOK,
+  aplicarResultadoInscripcionRechazado,
+  claveCola,
   eliminarDeColaSincronizados,
   guardarEnCola,
   guardarUltimaDescarga,
   guardarVariosEnCola,
   obtenerCola,
+  obtenerInscripciones,
   obtenerTodasSesiones,
   obtenerUltimaDescarga,
   reemplazarSesionesRango,
@@ -27,8 +33,10 @@ import {
   fechaLocalYYYYMMDD,
 } from "@/services/asistencia.service";
 import type {
+  AsistenciaInscripcion,
+  AsistenciaInscripcionLocal,
+  AsistenciaRechazoItem,
   AsistenciaRegistro,
-  AsistenciaResultado,
   AsistenciaSesion,
   CursoAsistenciaDia,
 } from "@/types/asistencia";
@@ -47,10 +55,12 @@ export default function AsistenciaPage() {
   const { online } = useNetwork();
   const [sesiones, setSesiones] = useState<AsistenciaSesion[]>([]);
   const [cola, setCola] = useState<AsistenciaRegistro[]>([]);
+  const [inscripciones, setInscripciones] = useState<AsistenciaInscripcionLocal[]>([]);
   const [ultimaDescarga, setUltimaDescarga] = useState<string | null>(null);
   const [cargandoInicial, setCargandoInicial] = useState<boolean>(true);
   const [sincronizando, setSincronizando] = useState<boolean>(false);
-  const [rechazados, setRechazados] = useState<AsistenciaResultado[]>([]);
+  const [rechazados, setRechazados] = useState<AsistenciaRechazoItem[]>([]);
+  const [modalAgregarAbierto, setModalAgregarAbierto] = useState<boolean>(false);
 
   const [{ hoy, manana }] = useState(obtenerHoyYManana);
   const [diaSeleccionado, setDiaSeleccionado] = useState<string>(hoy);
@@ -61,53 +71,203 @@ export default function AsistenciaPage() {
   const [ahora, setAhora] = useState<Date>(() => new Date());
 
   const sincronizandoRef = useRef<boolean>(false);
+  const pendienteResincronizarRef = useRef<boolean>(false);
+  const sincronizarColaRef = useRef<(() => Promise<boolean>) | null>(null);
 
   const cargarEstadoLocal = useCallback(async () => {
-    const [ses, col, meta] = await Promise.all([
+    const [ses, col, insc, meta] = await Promise.all([
       obtenerTodasSesiones(),
       obtenerCola(),
+      obtenerInscripciones(),
       obtenerUltimaDescarga(),
     ]);
     setSesiones(ses);
     setCola(col);
+    setInscripciones(insc);
     setUltimaDescarga(meta);
   }, []);
 
   /**
-   * Sincroniza la cola completa con el servidor.
-   * Tanto OK como RECHAZADO se quitan de la cola; los rechazados se muestran al usuario.
+   * Sincroniza primero inscripciones pendientes y después la cola de asistencia.
+   * Tanto OK como RECHAZADO se quitan de sus colas; los rechazados se muestran al usuario.
    */
   const sincronizarCola = useCallback(async (): Promise<boolean> => {
     if (typeof navigator !== "undefined" && !navigator.onLine) return false;
-    if (sincronizandoRef.current) return false;
+    if (sincronizandoRef.current) {
+      pendienteResincronizarRef.current = true;
+      return false;
+    }
 
-    const colaActual = await obtenerCola();
-    if (colaActual.length === 0) return true;
+    const [inscActuales, colaInicial] = await Promise.all([
+      obtenerInscripciones(),
+      obtenerCola(),
+    ]);
+    if (inscActuales.length === 0 && colaInicial.length === 0) return true;
 
     sincronizandoRef.current = true;
     setSincronizando(true);
+    let debeResincronizar = false;
     try {
-      const resultados = await AsistenciaService.sincronizarRegistros(colaActual);
-      await eliminarDeColaSincronizados(colaActual);
+      // 1. Enviar inscripciones pendientes
+      if (inscActuales.length > 0) {
+        const sesionesLocales = await obtenerTodasSesiones();
+        const payloadInsc: AsistenciaInscripcion[] = inscActuales.map((i) => ({
+          v_IdLocal: i.v_IdLocal,
+          i_CveServAgendaDet: i.i_CveServAgendaDet,
+          v_Nomina: i.v_Nomina,
+          v_Nombre: i.v_Nombre,
+          v_CURP: i.v_CURP,
+          v_Puesto: i.v_Puesto,
+          b_Vigente: i.b_Vigente,
+          d_FechaCaptura: i.d_FechaCaptura,
+        }));
+        const resInsc = await AsistenciaService.inscribirAlumnos(payloadInsc);
 
-      const nuevosRechazados = resultados.filter(
-        (r) => r.v_Estatus === "RECHAZADO"
-      );
-      if (nuevosRechazados.length > 0) {
-        setRechazados((prev) => [...prev, ...nuevosRechazados]);
+        const rechazosInsc: AsistenciaRechazoItem[] = [];
+        for (const r of resInsc) {
+          if (!r.v_IdLocal) continue;
+          if (r.v_Estatus === "OK") {
+            await aplicarResultadoInscripcionOK(r.v_IdLocal, r);
+          } else {
+            const inscLocal = inscActuales.find((i) => i.v_IdLocal === r.v_IdLocal);
+            const sesCurso = sesionesLocales.find(
+              (s) => s.i_CveServAgendaDet === (r.i_CveServAgendaDet ?? inscLocal?.i_CveServAgendaDet)
+            );
+            rechazosInsc.push({
+              tipo: "inscripcion",
+              v_Motivo: r.v_Motivo,
+              i_CveServAgendaDet: r.i_CveServAgendaDet ?? inscLocal?.i_CveServAgendaDet,
+              v_Nomina: r.v_Nomina ?? inscLocal?.v_Nomina,
+              v_Nombre: inscLocal?.v_Nombre ?? r.v_Nombre,
+              v_Servicio: sesCurso?.v_Servicio ?? null,
+            });
+            await aplicarResultadoInscripcionRechazado(r.v_IdLocal);
+          }
+        }
+        if (rechazosInsc.length > 0) {
+          setRechazados((prev) => [...prev, ...rechazosInsc]);
+        }
       }
 
-      const colaRestante = await obtenerCola();
-      setCola(colaRestante);
+      // 2. Re-leer cola ya con IDs reales actualizados y omitir IDs negativos aún pendientes
+      const colaActual = await obtenerCola();
+      const colaSincronizable = colaActual.filter((r) => r.i_CveAlumnoAgenda > 0);
+
+      if (colaSincronizable.length > 0) {
+        const resultados = await AsistenciaService.sincronizarRegistros(
+          colaSincronizable
+        );
+
+        const clavesRechazadas = new Set<string>();
+        const nuevosRechazados: AsistenciaRechazoItem[] = [];
+        for (const r of resultados) {
+          if (r.v_Estatus === "RECHAZADO") {
+            if (r.i_CveAlumnoAgenda != null && r.i_CveAgendaDetalle != null) {
+              clavesRechazadas.add(
+                claveCola(r.i_CveAlumnoAgenda, r.i_CveAgendaDetalle)
+              );
+            }
+            nuevosRechazados.push({
+              tipo: "asistencia",
+              v_Motivo: r.v_Motivo,
+              i_CveAlumnoAgenda: r.i_CveAlumnoAgenda,
+              i_CveAgendaDetalle: r.i_CveAgendaDetalle,
+            });
+          }
+        }
+
+        const registrosOk = colaSincronizable.filter(
+          (reg) =>
+            !clavesRechazadas.has(
+              claveCola(reg.i_CveAlumnoAgenda, reg.i_CveAgendaDetalle)
+            )
+        );
+
+        // PRIMERO actualizar `sesiones` en IndexedDB y en React con los registros OK antes de borrar de `cola`
+        if (registrosOk.length > 0) {
+          await aplicarRegistrosOkEnSesiones(registrosOk);
+          const mapaOk = new Map<string, AsistenciaRegistro>();
+          for (const reg of registrosOk) {
+            mapaOk.set(claveCola(reg.i_CveAlumnoAgenda, reg.i_CveAgendaDetalle), reg);
+          }
+          setSesiones((prev) =>
+            prev.map((s) => {
+              let modificado = false;
+              const inscritos = (s.inscritos ?? []).map((al) => {
+                const reg = mapaOk.get(
+                  claveCola(al.i_CveAlumnoAgenda, s.i_CveAgendaDetalle)
+                );
+                if (!reg) return al;
+                modificado = true;
+                return {
+                  ...al,
+                  b_Asistio: reg.b_Asistio,
+                  d_FechaCaptura: reg.d_FechaCaptura,
+                };
+              });
+              return modificado ? { ...s, inscritos } : s;
+            })
+          );
+        }
+
+        // DESPUÉS borrar de `cola` solo si `d_FechaCaptura` y `b_Asistio` siguen iguales
+        await eliminarDeColaSincronizados(colaSincronizable);
+        const mapaEnviados = new Map<string, AsistenciaRegistro>();
+        for (const env of colaSincronizable) {
+          mapaEnviados.set(
+            claveCola(env.i_CveAlumnoAgenda, env.i_CveAgendaDetalle),
+            env
+          );
+        }
+        setCola((prev) =>
+          prev.filter((item) => {
+            const env = mapaEnviados.get(
+              claveCola(item.i_CveAlumnoAgenda, item.i_CveAgendaDetalle)
+            );
+            if (!env) return true;
+            return !(
+              item.d_FechaCaptura === env.d_FechaCaptura &&
+              item.b_Asistio === env.b_Asistio
+            );
+          })
+        );
+
+        if (nuevosRechazados.length > 0) {
+          setRechazados((prev) => [...prev, ...nuevosRechazados]);
+        }
+      } else if (inscActuales.length > 0) {
+        const [ses, insc] = await Promise.all([
+          obtenerTodasSesiones(),
+          obtenerInscripciones(),
+        ]);
+        setSesiones(ses);
+        setInscripciones(insc);
+      }
+
+      if (inscActuales.length > 0 && colaSincronizable.length > 0) {
+        const insc = await obtenerInscripciones();
+        setInscripciones(insc);
+      }
       return true;
     } catch {
-      // Error de red: la cola se conserva, sin toast repetitivo
+      // Error de red: las colas se conservan, sin toast repetitivo
       return false;
     } finally {
       sincronizandoRef.current = false;
       setSincronizando(false);
+      if (pendienteResincronizarRef.current) {
+        pendienteResincronizarRef.current = false;
+        debeResincronizar = true;
+      }
+      if (debeResincronizar && typeof navigator !== "undefined" && navigator.onLine) {
+        void sincronizarColaRef.current?.();
+      }
     }
   }, []);
+
+  useEffect(() => {
+    sincronizarColaRef.current = sincronizarCola;
+  }, [sincronizarCola]);
 
   /**
    * Descarga paquete de hoy y mañana y actualiza IndexedDB (sin borrar la cola).
@@ -159,15 +319,15 @@ export default function AsistenciaPage() {
     prevOnlineRef.current = online;
   }, [online, sincronizarYDescargar]);
 
-  // Auto-sincronización cada 60 s si hay conexión y cola no está vacía
+  // Auto-sincronización cada 60 s si hay conexión y pendientes
   useEffect(() => {
     const interval = setInterval(() => {
-      if (online && cola.length > 0) {
+      if (online && (cola.length > 0 || inscripciones.length > 0)) {
         sincronizarCola();
       }
     }, 60_000);
     return () => clearInterval(interval);
-  }, [online, cola.length, sincronizarCola]);
+  }, [online, cola.length, inscripciones.length, sincronizarCola]);
 
   // Actualizar reloj local cada 30 s para transiciones de habilitación
   useEffect(() => {
@@ -248,6 +408,20 @@ export default function AsistenciaPage() {
     }
   }, []);
 
+  const combinarRegistrosEnCola = (
+    prev: AsistenciaRegistro[],
+    nuevos: AsistenciaRegistro[]
+  ): AsistenciaRegistro[] => {
+    const mapa = new Map<string, AsistenciaRegistro>();
+    for (const r of prev) {
+      mapa.set(claveCola(r.i_CveAlumnoAgenda, r.i_CveAgendaDetalle), r);
+    }
+    for (const r of nuevos) {
+      mapa.set(claveCola(r.i_CveAlumnoAgenda, r.i_CveAgendaDetalle), r);
+    }
+    return Array.from(mapa.values());
+  };
+
   const handleMarcarAlumno = async (
     i_CveAgendaDetalle: number,
     i_CveAlumnoAgenda: number,
@@ -259,9 +433,8 @@ export default function AsistenciaPage() {
       b_Asistio,
       d_FechaCaptura: fechaLocalSinZona(),
     };
+    setCola((prev) => combinarRegistrosEnCola(prev, [registro]));
     await guardarEnCola(registro);
-    const nuevaCola = await obtenerCola();
-    setCola(nuevaCola);
 
     if (online) {
       sincronizarCola();
@@ -281,14 +454,19 @@ export default function AsistenciaPage() {
       b_Asistio,
       d_FechaCaptura: fecha,
     }));
+    setCola((prev) => combinarRegistrosEnCola(prev, registros));
     await guardarVariosEnCola(registros);
-    const nuevaCola = await obtenerCola();
-    setCola(nuevaCola);
 
     if (online) {
       sincronizarCola();
     }
   };
+
+  const totalPendientesSync = cola.length + inscripciones.length;
+  const puedeAgregarAlumno =
+    cursoActivo !== null &&
+    cursoActivo.sesionEnPuerta.i_NumSesion === 1 &&
+    cursoActivo.estadoEnPuerta !== "CERRADA";
 
   return (
     <AppLayout>
@@ -422,41 +600,52 @@ export default function AsistenciaPage() {
                 borderRadius: "999px",
                 fontSize: "11px",
                 fontWeight: 600,
-                backgroundColor: cola.length > 0 ? "#fef3c7" : "#f1f5f9",
-                color: cola.length > 0 ? "#b45309" : "#64748b",
+                backgroundColor: totalPendientesSync > 0 ? "#fef3c7" : "#f1f5f9",
+                color: totalPendientesSync > 0 ? "#b45309" : "#64748b",
               }}
             >
               <i
-                className={`bi ${
-                  cola.length > 0 ? "bi-cloud-arrow-up" : "bi-check2-circle"
-                }`}
+                className={`bi ${totalPendientesSync > 0 ? "bi-cloud-arrow-up" : "bi-check2-circle"
+                  }`}
               />
-              {cola.length}{" "}
-              {cola.length === 1 ? "pendiente" : "pendientes"}
+              {totalPendientesSync}{" "}
+              {totalPendientesSync === 1 ? "pendiente" : "pendientes"}
             </span>
           </div>
 
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={sincronizarYDescargar}
-            disabled={!online || sincronizando}
-          >
-            <i
-              className={`bi ${
-                sincronizando ? "bi-arrow-repeat" : "bi-arrow-clockwise"
-              }`}
-              style={
-                sincronizando
-                  ? {
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {puedeAgregarAlumno && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setModalAgregarAbierto(true)}
+              >
+                <UserPlus size={14} />
+                Agregar alumno
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={sincronizarYDescargar}
+              disabled={!online || sincronizando}
+            >
+              <i
+                className={`bi ${sincronizando ? "bi-arrow-repeat" : "bi-arrow-clockwise"
+                  }`}
+                style={
+                  sincronizando
+                    ? {
                       display: "inline-block",
                       animation: "spin 1s linear infinite",
                     }
-                  : undefined
-              }
-            />
-            {sincronizando ? "Sincronizando..." : "Sincronizar"}
-          </button>
+                    : undefined
+                }
+              />
+              {sincronizando ? "Sincronizando..." : "Sincronizar"}
+            </button>
+          </div>
         </div>
 
         <BannerRechazados
@@ -599,6 +788,15 @@ export default function AsistenciaPage() {
               </div>
             )}
           </>
+        )}
+        {cursoActivo && (
+          <ModalAgregarAlumnoCurso
+            abierto={modalAgregarAbierto}
+            curso={cursoActivo}
+            online={online}
+            onCerrar={() => setModalAgregarAbierto(false)}
+            onInscripcionExitosa={cargarEstadoLocal}
+          />
         )}
       </div>
     </AppLayout>

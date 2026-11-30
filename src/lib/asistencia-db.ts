@@ -1,5 +1,11 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { AsistenciaRegistro, AsistenciaSesion } from "@/types/asistencia";
+import type {
+  AsistenciaAlumno,
+  AsistenciaInscripcionLocal,
+  AsistenciaInscripcionResultado,
+  AsistenciaRegistro,
+  AsistenciaSesion,
+} from "@/types/asistencia";
 
 interface AsistenciaDBSchema extends DBSchema {
   sesiones: {
@@ -14,10 +20,14 @@ interface AsistenciaDBSchema extends DBSchema {
     key: string;
     value: string;
   };
+  inscripciones: {
+    key: string;
+    value: AsistenciaInscripcionLocal;
+  };
 }
 
 const DB_NAME = "asistencia-gi";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<AsistenciaDBSchema>> | null = null;
 
@@ -33,6 +43,9 @@ function getDB(): Promise<IDBPDatabase<AsistenciaDBSchema>> {
         }
         if (!db.objectStoreNames.contains("meta")) {
           db.createObjectStore("meta");
+        }
+        if (!db.objectStoreNames.contains("inscripciones")) {
+          db.createObjectStore("inscripciones", { keyPath: "v_IdLocal" });
         }
       },
     });
@@ -52,9 +65,29 @@ export async function obtenerTodasSesiones(): Promise<AsistenciaSesion[]> {
   return db.getAll("sesiones");
 }
 
+function construirAlumnoTemporal(
+  insc: AsistenciaInscripcionLocal
+): AsistenciaAlumno {
+  return {
+    i_CveAlumnoAgenda: insc.i_CveAlumnoAgendaTemp,
+    v_Nomina: insc.v_Nomina,
+    v_Nombre: insc.v_Nombre,
+    v_Puesto: insc.v_Puesto,
+    b_Asistio: null,
+    d_FechaCaptura: null,
+    v_IdLocal: insc.v_IdLocal,
+    b_PendienteInscripcion: true,
+  };
+}
+
+function normalizarNomina(nomina: string | null | undefined): string {
+  return (nomina ?? "").trim().toUpperCase();
+}
+
 /**
  * Reemplaza únicamente las sesiones cuyas fechas (YYYY-MM-DD) caen dentro de [fechaInicio, fechaFin].
  * La cola nunca se borra por una descarga.
+ * Vuelve a agregar a los inscritos los alumnos de `inscripciones` que sigan pendientes.
  */
 export async function reemplazarSesionesRango(
   fechaInicio: string,
@@ -62,9 +95,20 @@ export async function reemplazarSesionesRango(
   nuevas: AsistenciaSesion[]
 ): Promise<void> {
   const db = await getDB();
-  const tx = db.transaction("sesiones", "readwrite");
+  const tx = db.transaction(["sesiones", "inscripciones", "cola"], "readwrite");
   const store = tx.objectStore("sesiones");
-  const existentes = await store.getAll();
+  const inscStore = tx.objectStore("inscripciones");
+  const colaStore = tx.objectStore("cola");
+  const [existentes, pendientes, colaActual] = await Promise.all([
+    store.getAll(),
+    inscStore.getAll(),
+    colaStore.getAll(),
+  ]);
+
+  const mapaCola = new Map<string, AsistenciaRegistro>();
+  for (const reg of colaActual) {
+    mapaCola.set(claveCola(reg.i_CveAlumnoAgenda, reg.i_CveAgendaDetalle), reg);
+  }
 
   for (const s of existentes) {
     const fechaDia = (s.d_FechaHoraInicio || "").slice(0, 10);
@@ -74,7 +118,34 @@ export async function reemplazarSesionesRango(
   }
 
   for (const s of nuevas) {
-    await store.put(s);
+    const inscritos = [...(s.inscritos ?? [])];
+    for (const pend of pendientes) {
+      if (pend.i_CveServAgendaDet !== s.i_CveServAgendaDet) continue;
+      const nomPend = normalizarNomina(pend.v_Nomina);
+      const yaExiste = inscritos.some(
+        (al) =>
+          al.i_CveAlumnoAgenda === pend.i_CveAlumnoAgendaTemp ||
+          al.v_IdLocal === pend.v_IdLocal ||
+          (nomPend && normalizarNomina(al.v_Nomina) === nomPend)
+      );
+      if (!yaExiste) {
+        inscritos.push(construirAlumnoTemporal(pend));
+      }
+    }
+
+    const inscritosConCola = inscritos.map((al) => {
+      const enCola = mapaCola.get(
+        claveCola(al.i_CveAlumnoAgenda, s.i_CveAgendaDetalle)
+      );
+      if (!enCola) return al;
+      return {
+        ...al,
+        b_Asistio: enCola.b_Asistio,
+        d_FechaCaptura: enCola.d_FechaCaptura,
+      };
+    });
+
+    await store.put({ ...s, inscritos: inscritosConCola });
   }
 
   await tx.done;
@@ -106,8 +177,51 @@ export async function guardarVariosEnCola(
 }
 
 /**
+ * Aplica en `sesiones` los registros aceptados (OK) antes de borrarlos de `cola`.
+ */
+export async function aplicarRegistrosOkEnSesiones(
+  registrosOk: AsistenciaRegistro[]
+): Promise<void> {
+  if (registrosOk.length === 0) return;
+  const db = await getDB();
+  const tx = db.transaction("sesiones", "readwrite");
+  const store = tx.objectStore("sesiones");
+
+  const porSesion = new Map<number, Map<number, AsistenciaRegistro>>();
+  for (const reg of registrosOk) {
+    let mapa = porSesion.get(reg.i_CveAgendaDetalle);
+    if (!mapa) {
+      mapa = new Map<number, AsistenciaRegistro>();
+      porSesion.set(reg.i_CveAgendaDetalle, mapa);
+    }
+    mapa.set(reg.i_CveAlumnoAgenda, reg);
+  }
+
+  for (const [idSesion, mapaAlumnos] of porSesion.entries()) {
+    const sesion = await store.get(idSesion);
+    if (!sesion) continue;
+    let modificado = false;
+    const inscritos = (sesion.inscritos ?? []).map((al) => {
+      const reg = mapaAlumnos.get(al.i_CveAlumnoAgenda);
+      if (!reg) return al;
+      modificado = true;
+      return {
+        ...al,
+        b_Asistio: reg.b_Asistio,
+        d_FechaCaptura: reg.d_FechaCaptura,
+      };
+    });
+    if (modificado) {
+      await store.put({ ...sesion, inscritos });
+    }
+  }
+
+  await tx.done;
+}
+
+/**
  * Elimina de la cola los registros ya procesados (OK o RECHAZADO).
- * Respeta cambios más recientes si el usuario volvió a tocar mientras se enviaba.
+ * Solo borra si la `d_FechaCaptura` (y valor) en la cola coincide exactamente con lo enviado.
  */
 export async function eliminarDeColaSincronizados(
   registrosEnviados: AsistenciaRegistro[]
@@ -120,7 +234,11 @@ export async function eliminarDeColaSincronizados(
   for (const reg of registrosEnviados) {
     const key = claveCola(reg.i_CveAlumnoAgenda, reg.i_CveAgendaDetalle);
     const actual = await store.get(key);
-    if (actual && actual.d_FechaCaptura <= reg.d_FechaCaptura) {
+    if (
+      actual &&
+      actual.d_FechaCaptura === reg.d_FechaCaptura &&
+      actual.b_Asistio === reg.b_Asistio
+    ) {
       await store.delete(key);
     }
   }
@@ -137,4 +255,172 @@ export async function obtenerUltimaDescarga(): Promise<string | null> {
 export async function guardarUltimaDescarga(fechaLocal: string): Promise<void> {
   const db = await getDB();
   await db.put("meta", fechaLocal, "ultimaDescarga");
+}
+
+export async function obtenerInscripciones(): Promise<
+  AsistenciaInscripcionLocal[]
+> {
+  const db = await getDB();
+  return db.getAll("inscripciones");
+}
+
+export async function agregarAlumnoASesionesCurso(
+  i_CveServAgendaDet: number,
+  alumno: AsistenciaAlumno
+): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction("sesiones", "readwrite");
+  const store = tx.objectStore("sesiones");
+  const todas = await store.getAll();
+  const nomNuevo = normalizarNomina(alumno.v_Nomina);
+
+  for (const s of todas) {
+    if (s.i_CveServAgendaDet !== i_CveServAgendaDet) continue;
+    const inscritos = [...(s.inscritos ?? [])];
+    const yaExiste = inscritos.some(
+      (al) =>
+        al.i_CveAlumnoAgenda === alumno.i_CveAlumnoAgenda ||
+        (nomNuevo && normalizarNomina(al.v_Nomina) === nomNuevo)
+    );
+    if (!yaExiste) {
+      inscritos.push(alumno);
+      await store.put({ ...s, inscritos });
+    }
+  }
+
+  await tx.done;
+}
+
+export async function guardarInscripcionOffline(
+  inscripcion: AsistenciaInscripcionLocal
+): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction(["inscripciones", "sesiones"], "readwrite");
+  await tx.objectStore("inscripciones").put(inscripcion);
+
+  const sesStore = tx.objectStore("sesiones");
+  const todas = await sesStore.getAll();
+  const alumnoTemp = construirAlumnoTemporal(inscripcion);
+  const nomPend = normalizarNomina(inscripcion.v_Nomina);
+
+  for (const s of todas) {
+    if (s.i_CveServAgendaDet !== inscripcion.i_CveServAgendaDet) continue;
+    const inscritos = [...(s.inscritos ?? [])];
+    const yaExiste = inscritos.some(
+      (al) =>
+        al.i_CveAlumnoAgenda === inscripcion.i_CveAlumnoAgendaTemp ||
+        al.v_IdLocal === inscripcion.v_IdLocal ||
+        (nomPend && normalizarNomina(al.v_Nomina) === nomPend)
+    );
+    if (!yaExiste) {
+      inscritos.push(alumnoTemp);
+      await sesStore.put({ ...s, inscritos });
+    }
+  }
+
+  await tx.done;
+}
+
+export async function aplicarResultadoInscripcionOK(
+  v_IdLocal: string,
+  resultado: AsistenciaInscripcionResultado
+): Promise<void> {
+  if (resultado.i_CveAlumnoAgenda == null) return;
+  const realId = resultado.i_CveAlumnoAgenda;
+  const db = await getDB();
+  const tx = db.transaction(
+    ["inscripciones", "sesiones", "cola"],
+    "readwrite"
+  );
+  const inscStore = tx.objectStore("inscripciones");
+  const sesStore = tx.objectStore("sesiones");
+  const colaStore = tx.objectStore("cola");
+
+  const insc = await inscStore.get(v_IdLocal);
+  const tempId = insc?.i_CveAlumnoAgendaTemp;
+
+  const todasSesiones = await sesStore.getAll();
+  for (const s of todasSesiones) {
+    if (insc && s.i_CveServAgendaDet !== insc.i_CveServAgendaDet) continue;
+    let modificado = false;
+    const inscritosActualizados: AsistenciaAlumno[] = [];
+    for (const al of s.inscritos ?? []) {
+      const esMatch =
+        al.v_IdLocal === v_IdLocal ||
+        (tempId !== undefined && al.i_CveAlumnoAgenda === tempId);
+      if (esMatch) {
+        modificado = true;
+        inscritosActualizados.push({
+          i_CveAlumnoAgenda: realId,
+          v_Nomina: al.v_Nomina ?? resultado.v_Nomina ?? null,
+          v_Nombre: resultado.v_Nombre ?? al.v_Nombre,
+          v_Puesto: resultado.v_Puesto ?? al.v_Puesto,
+          b_Asistio: al.b_Asistio,
+          d_FechaCaptura: al.d_FechaCaptura,
+        });
+      } else {
+        inscritosActualizados.push(al);
+      }
+    }
+    if (modificado) {
+      await sesStore.put({ ...s, inscritos: inscritosActualizados });
+    }
+  }
+
+  if (tempId !== undefined) {
+    const colaActual = await colaStore.getAll();
+    for (const reg of colaActual) {
+      if (reg.i_CveAlumnoAgenda === tempId) {
+        await colaStore.delete(claveCola(tempId, reg.i_CveAgendaDetalle));
+        await colaStore.put(
+          { ...reg, i_CveAlumnoAgenda: realId },
+          claveCola(realId, reg.i_CveAgendaDetalle)
+        );
+      }
+    }
+  }
+
+  await inscStore.delete(v_IdLocal);
+  await tx.done;
+}
+
+export async function aplicarResultadoInscripcionRechazado(
+  v_IdLocal: string
+): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction(
+    ["inscripciones", "sesiones", "cola"],
+    "readwrite"
+  );
+  const inscStore = tx.objectStore("inscripciones");
+  const sesStore = tx.objectStore("sesiones");
+  const colaStore = tx.objectStore("cola");
+
+  const insc = await inscStore.get(v_IdLocal);
+  const tempId = insc?.i_CveAlumnoAgendaTemp;
+
+  const todasSesiones = await sesStore.getAll();
+  for (const s of todasSesiones) {
+    if (insc && s.i_CveServAgendaDet !== insc.i_CveServAgendaDet) continue;
+    const filtrados = (s.inscritos ?? []).filter(
+      (al) =>
+        al.v_IdLocal !== v_IdLocal &&
+        (tempId === undefined || al.i_CveAlumnoAgenda !== tempId)
+    );
+    if (filtrados.length !== (s.inscritos ?? []).length) {
+      await sesStore.put({ ...s, inscritos: filtrados });
+    }
+  }
+
+  if (tempId !== undefined) {
+    const colaActual = await colaStore.getAll();
+    for (const reg of colaActual) {
+      if (reg.i_CveAlumnoAgenda === tempId) {
+        await colaStore.delete(claveCola(tempId, reg.i_CveAgendaDetalle));
+      }
+    }
+  }
+
+  await inscStore.delete(v_IdLocal);
+  await tx.done;
 }

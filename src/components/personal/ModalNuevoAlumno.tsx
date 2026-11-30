@@ -11,8 +11,14 @@ interface ModalNuevoAlumnoProps {
   abierto: boolean;
   idEmpresa: number;
   alumnoEditar?: AlumnoCatalogo | null;
+  valoresIniciales?: Partial<
+    Pick<AlumnoPostDto, "v_Nomina" | "v_Nombre" | "v_CURP" | "v_Puesto" | "b_Vigente">
+  > | null;
+  avisoSuperior?: string;
+  zIndex?: number;
+  onCapturarOffline?: (dto: AlumnoPostDto) => Promise<boolean | void> | boolean | void;
   onCerrar: () => void;
-  onGuardadoExitoso: () => void;
+  onGuardadoExitoso: (alumno?: AlumnoCatalogo) => void;
 }
 
 const CURP_REGEX = /^[A-Z]{4}\d{6}[HM][A-Z]{5}[A-Z0-9]\d$/;
@@ -21,6 +27,10 @@ export const ModalNuevoAlumno: React.FC<ModalNuevoAlumnoProps> = ({
   abierto,
   idEmpresa,
   alumnoEditar,
+  valoresIniciales,
+  avisoSuperior,
+  zIndex = 1100,
+  onCapturarOffline,
   onCerrar,
   onGuardadoExitoso,
 }) => {
@@ -53,18 +63,22 @@ export const ModalNuevoAlumno: React.FC<ModalNuevoAlumnoProps> = ({
         setPuesto(alumnoEditar.v_Puesto || "");
         setVigente(alumnoEditar.b_Vigente !== undefined ? Boolean(alumnoEditar.b_Vigente) : true);
       } else {
-        setNomina("");
-        setNombre("");
-        setCurp("");
-        setPuesto("");
-        setVigente(true);
+        setNomina(valoresIniciales?.v_Nomina || "");
+        setNombre((valoresIniciales?.v_Nombre || "").toUpperCase());
+        setCurp((valoresIniciales?.v_CURP || "").toUpperCase());
+        setPuesto(valoresIniciales?.v_Puesto || "");
+        setVigente(
+          valoresIniciales?.b_Vigente !== undefined
+            ? Boolean(valoresIniciales.b_Vigente)
+            : true
+        );
       }
       setErrores({});
       setErrorServidor(null);
       setSeIntentoGuardar(false);
       setGuardando(false);
     }
-  }, [abierto, alumnoEditar]);
+  }, [abierto, alumnoEditar, valoresIniciales]);
 
   if (!abierto || !mounted) return null;
 
@@ -126,13 +140,21 @@ export const ModalNuevoAlumno: React.FC<ModalNuevoAlumnoProps> = ({
     setGuardando(true);
 
     try {
+      if (onCapturarOffline) {
+        const continuar = await onCapturarOffline(dto);
+        if (continuar !== false) {
+          onCerrar();
+        }
+        return;
+      }
+
       if (esEdicion && alumnoEditar) {
         // PUT
         const res = await AlumnosCatalogoService.putAlumnoCatalogo(alumnoEditar.i_CveAlumno, dto);
 
         if (res.exito) {
           toast.success("Alumno actualizado");
-          onGuardadoExitoso();
+          onGuardadoExitoso(res.data);
           onCerrar();
         } else if (res.status === 404) {
           toast.error(res.error || "Alumno no encontrado.");
@@ -156,7 +178,7 @@ export const ModalNuevoAlumno: React.FC<ModalNuevoAlumnoProps> = ({
 
         if (res.exito) {
           toast.success("Alumno agregado");
-          onGuardadoExitoso();
+          onGuardadoExitoso(res.data);
           onCerrar();
         } else if (res.status === 409) {
           const errMsg = res.error || "La nómina o CURP ya está registrada en la empresa.";
@@ -192,7 +214,7 @@ export const ModalNuevoAlumno: React.FC<ModalNuevoAlumnoProps> = ({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        zIndex: 1100,
+        zIndex,
         padding: "16px",
       }}
     >
@@ -256,6 +278,25 @@ export const ModalNuevoAlumno: React.FC<ModalNuevoAlumnoProps> = ({
         {/* Body / Form */}
         <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", flex: 1, overflow: "hidden" }}>
           <div style={{ padding: "24px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "16px" }}>
+            {avisoSuperior && (
+              <div
+                style={{
+                  padding: "10px 14px",
+                  backgroundColor: "#fffbeb",
+                  border: "1px solid #fde68a",
+                  borderRadius: "8px",
+                  color: "#92400e",
+                  fontSize: "12px",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                }}
+              >
+                <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                <span>{avisoSuperior}</span>
+              </div>
+            )}
+
             {errorServidor && (
               <div
                 style={{
