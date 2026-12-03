@@ -822,7 +822,7 @@ export const ModalCrearEditarPersonal: React.FC<Props> = ({
                         <label className="form-label text-xs font-semibold text-slate-700">Núm. exterior</label>
                         <input
                           type="text"
-                          maxLength={30}
+                          maxLength={20}
                           className="form-control text-xs"
                           style={{ height: "36px", borderRadius: "8px" }}
                           placeholder="Ej. 123"
@@ -837,7 +837,7 @@ export const ModalCrearEditarPersonal: React.FC<Props> = ({
                         <label className="form-label text-xs font-semibold text-slate-700">Núm. interior</label>
                         <input
                           type="text"
-                          maxLength={30}
+                          maxLength={20}
                           className="form-control text-xs"
                           style={{ height: "36px", borderRadius: "8px" }}
                           placeholder="Ej. Depto 4B"

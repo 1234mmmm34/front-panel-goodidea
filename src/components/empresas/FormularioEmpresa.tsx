@@ -1003,7 +1003,7 @@ export const FormularioEmpresa: React.FC<Props> = ({ empresaEditar }) => {
                   </label>
                   <input
                     type="text"
-                    maxLength={10}
+                    maxLength={20}
                     className={`form-control ${esNumExtInvalido ? "is-invalid" : ""}`}
                     style={{ width: "100%", borderRadius: "8px", height: "36px", border: esNumExtInvalido ? "1px solid #dc3545" : "1px solid #d0dce8" }}
                     placeholder="123"
@@ -1018,7 +1018,7 @@ export const FormularioEmpresa: React.FC<Props> = ({ empresaEditar }) => {
                   </label>
                   <input
                     type="text"
-                    maxLength={10}
+                    maxLength={20}
                     className="form-control"
                     style={{ width: "100%", borderRadius: "8px", height: "36px", border: "1px solid #d0dce8" }}
                     placeholder="Piso 4"

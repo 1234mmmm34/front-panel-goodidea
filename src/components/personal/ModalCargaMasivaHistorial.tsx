@@ -14,6 +14,7 @@ import {
   Search,
   Loader2,
   AlertCircle,
+  Info,
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import {
@@ -198,6 +199,14 @@ const HEADERS_IGNORADOS = new Set([
   "ORDENDECOMPRA",
 ]);
 
+function formatearHoraCorta(iso: string): string {
+  const match = (iso || "").match(/T(\d{2}:\d{2})/);
+  if (match) return match[1];
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "--:--";
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 interface BloqueBusquedaManualCursoProps {
   idEmpresa: number;
   fechaExcel: string | null;
@@ -226,6 +235,11 @@ const BloqueBusquedaManualCurso: React.FC<BloqueBusquedaManualCursoProps> = ({
   const [cargando, setCargando] = useState<boolean>(false);
   const [searchText, setSearchText] = useState<string>("");
   const [dropdownAbierto, setDropdownAbierto] = useState<boolean>(false);
+  const [tooltipCurso, setTooltipCurso] = useState<{
+    curso: CursoHistorial;
+    top: number;
+    left: number;
+  } | null>(null);
 
   const selectContainerRef = useRef<HTMLDivElement>(null);
 
@@ -281,7 +295,8 @@ const BloqueBusquedaManualCurso: React.FC<BloqueBusquedaManualCursoProps> = ({
     if (!searchText.trim()) return true;
     const termino = searchText.trim().toLowerCase();
     const etiqueta = formatearOpcionCurso(c).toLowerCase();
-    return etiqueta.includes(termino);
+    const titular = (c.v_Titular || "").toLowerCase();
+    return etiqueta.includes(termino) || titular.includes(termino);
   });
 
   const handleChangeRange = (ini: string, fin: string) => {
@@ -514,11 +529,16 @@ const BloqueBusquedaManualCurso: React.FC<BloqueBusquedaManualCursoProps> = ({
               ) : (
                 cursosFiltrados.map((c) => {
                   const seleccionado = cursoActualId === c.i_CveServAgendaDet;
+                  const sesiones = c.Sesiones ?? [];
+                  const mostrarInfo =
+                    sesiones.length > 1 || sesiones.some((s) => Boolean(s.v_Apoyo));
+
                   return (
                     <div
                       key={c.i_CveServAgendaDet}
                       onClick={() => {
                         setDropdownAbierto(false);
+                        setTooltipCurso(null);
                         setSearchText("");
                         onElegirCurso(c.i_CveServAgendaDet);
                       }}
@@ -531,6 +551,10 @@ const BloqueBusquedaManualCurso: React.FC<BloqueBusquedaManualCursoProps> = ({
                         color: "#1e293b",
                         fontWeight: seleccionado ? 600 : 500,
                         transition: "background-color 0.15s ease",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "8px",
                       }}
                       onMouseEnter={(e) => {
                         e.currentTarget.style.backgroundColor = "#f4f8fc";
@@ -541,13 +565,103 @@ const BloqueBusquedaManualCurso: React.FC<BloqueBusquedaManualCursoProps> = ({
                           : "transparent";
                       }}
                     >
-                      {formatearOpcionCurso(c)}
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div>{formatearOpcionCurso(c)}</div>
+                        <div
+                          style={{
+                            fontSize: "11px",
+                            color: "#64748b",
+                            fontWeight: 400,
+                            marginTop: "2px",
+                          }}
+                        >
+                          {c.v_Titular ?? "Sin titular"} · {c.v_Horario ?? "Sin horario"}
+                        </div>
+                      </div>
+
+                      {mostrarInfo && (
+                        <span
+                          onClick={(e) => e.stopPropagation()}
+                          onMouseEnter={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const top = Math.max(
+                              8,
+                              Math.min(rect.bottom + 6, window.innerHeight - 180)
+                            );
+                            const left = Math.max(
+                              8,
+                              Math.min(rect.right - 320, window.innerWidth - 328)
+                            );
+                            setTooltipCurso({ curso: c, top, left });
+                          }}
+                          onMouseLeave={() => setTooltipCurso(null)}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            flexShrink: 0,
+                            padding: "2px",
+                            color: "#94a3b8",
+                            cursor: "default",
+                          }}
+                        >
+                          <Info size={13} />
+                        </span>
+                      )}
                     </div>
                   );
                 })
               )}
             </div>
           )}
+
+          {tooltipCurso &&
+            typeof document !== "undefined" &&
+            createPortal(
+              <div
+                style={{
+                  position: "fixed",
+                  top: `${tooltipCurso.top}px`,
+                  left: `${tooltipCurso.left}px`,
+                  zIndex: 10050,
+                  backgroundColor: "#1e293b",
+                  color: "#ffffff",
+                  fontSize: "11px",
+                  borderRadius: "8px",
+                  padding: "8px 10px",
+                  maxWidth: "320px",
+                  boxShadow: "0 10px 25px rgba(0, 0, 0, 0.25)",
+                  pointerEvents: "none",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "6px",
+                }}
+              >
+                {(tooltipCurso.curso.Sesiones ?? []).map((s) => (
+                  <div
+                    key={s.i_Sesion}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "1px",
+                    }}
+                  >
+                    <div style={{ fontWeight: 600 }}>
+                      Sesión {s.i_Sesion} · {formatearFechaTexto(s.d_FechaHoraInicio)} ·{" "}
+                      {formatearHoraCorta(s.d_FechaHoraInicio)} -{" "}
+                      {formatearHoraCorta(s.d_FechaHoraFin)}
+                    </div>
+                    <div style={{ color: "#cbd5e1" }}>
+                      Titular: {s.v_Titular ?? "—"}
+                    </div>
+                    {s.v_Apoyo && (
+                      <div style={{ color: "#cbd5e1" }}>Apoyo: {s.v_Apoyo}</div>
+                    )}
+                  </div>
+                ))}
+              </div>,
+              document.body
+            )}
         </div>
       </div>
     </div>

@@ -106,11 +106,22 @@ export interface HistorialResumenDto {
 }
 
 // 1.1 Cursos de la empresa (búsqueda manual en carga masiva de historial)
+export interface CursoHistorialSesion {
+  i_Sesion: number;
+  d_FechaHoraInicio: string;
+  d_FechaHoraFin: string;
+  v_Titular?: string | null;
+  v_Apoyo?: string | null;
+}
+
 export interface CursoHistorial {
   i_CveServAgendaDet: number;
   d_FechaInicio: string | null;   // fecha de la 1ª sesión vigente
   v_Curso: string;
   i_Inscritos: number;
+  v_Titular: string | null;
+  v_Horario: string | null;
+  Sesiones: CursoHistorialSesion[];
   Entregables: { i_CveAgendaEntregable: number; v_Entregable: string }[];
 }
 

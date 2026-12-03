@@ -302,6 +302,7 @@ export const ModalCrearEditarCentro: React.FC<Props> = ({
                       fontSize: "13px",
                     }}
                     placeholder="123"
+                    maxLength={20}
                     value={numeroExt}
                     onChange={(e) => setNumeroExt(e.target.value)}
                   />
@@ -323,6 +324,7 @@ export const ModalCrearEditarCentro: React.FC<Props> = ({
                       fontSize: "13px",
                     }}
                     placeholder="A-1"
+                    maxLength={20}
                     value={numeroInt}
                     onChange={(e) => setNumeroInt(e.target.value)}
                   />
