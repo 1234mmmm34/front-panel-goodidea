@@ -1,3 +1,9 @@
+export interface EntregableAlumnoAsistencia {
+  i_CveAgendaEntregable: number;
+  v_Entregable: string;
+  v_Estatus: "ENTREGADO" | "PENDIENTE";
+}
+
 export interface AsistenciaAlumno {
   i_CveAlumnoAgenda: number;
   v_Nomina: string | null;
@@ -7,6 +13,11 @@ export interface AsistenciaAlumno {
   d_FechaCaptura: string | null;
   v_IdLocal?: string;
   b_PendienteInscripcion?: boolean;
+  b_AsistioCurso?: boolean | null;
+  v_EvTeorica?: string | null;
+  v_EvPractica?: string | null;
+  v_EvFinal?: string | null;
+  entregables?: EntregableAlumnoAsistencia[];
 }
 
 export interface AsistenciaSesion {
@@ -21,6 +32,8 @@ export interface AsistenciaSesion {
   d_FechaHoraFin: string;
   d_HabilitaDesde: string; // inicio - 30 min
   d_HabilitaHasta: string; // EXCLUSIVO: 00:00 del día siguiente al fin
+  d_FinCurso: string | null; // fecha y hora de fin de la última sesión vigente del curso
+  i_PendientesOtrosDias: number; // asistencias sin capturar del curso en sesiones de otros días
   v_Servicio: string | null;
   v_Empresa: string | null;
   v_Planta: string | null;
@@ -97,8 +110,38 @@ export interface AsistenciaInscripcionResultado {
   b_YaInscrito: boolean;
 }
 
+export interface AsistenciaCalificacion {
+  i_CveAlumnoAgenda: number;
+  i_CveServAgendaDet: number; // solo local (para agrupar); no se envía al backend
+  v_EvTeorica: string | null;
+  v_EvPractica: string | null;
+  v_EvFinal: "APROBADO" | "NO APROBADO" | null;
+  Entregables: { i_CveAgendaEntregable: number; b_Entregado: boolean }[];
+  d_FechaCaptura: string;
+}
+
+export interface AsistenciaCalificacionPayload {
+  i_CveAlumnoAgenda: number;
+  v_EvTeorica: string | null;
+  v_EvPractica: string | null;
+  v_EvFinal: "APROBADO" | "NO APROBADO" | null;
+  Entregables: { i_CveAgendaEntregable: number; b_Entregado: boolean }[];
+  d_FechaCaptura: string;
+}
+
+export interface AsistenciaCalificarBody {
+  calificaciones: AsistenciaCalificacionPayload[];
+}
+
+export interface AsistenciaCalificacionResultado {
+  i_CveAlumnoAgenda: number | null;
+  d_FechaCaptura: string | null;
+  v_Estatus: "OK" | "RECHAZADO";
+  v_Motivo: string | null;
+}
+
 export interface AsistenciaRechazoItem {
-  tipo: "asistencia" | "inscripcion";
+  tipo: "asistencia" | "inscripcion" | "calificacion";
   v_Motivo: string | null;
   i_CveAlumnoAgenda?: number | null;
   i_CveAgendaDetalle?: number | null;

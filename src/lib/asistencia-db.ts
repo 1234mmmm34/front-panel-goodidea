@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import type {
   AsistenciaAlumno,
+  AsistenciaCalificacion,
   AsistenciaInscripcionLocal,
   AsistenciaInscripcionResultado,
   AsistenciaRegistro,
@@ -24,10 +25,14 @@ interface AsistenciaDBSchema extends DBSchema {
     key: string;
     value: AsistenciaInscripcionLocal;
   };
+  calificaciones: {
+    key: number;
+    value: AsistenciaCalificacion;
+  };
 }
 
 const DB_NAME = "asistencia-gi";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 let dbPromise: Promise<IDBPDatabase<AsistenciaDBSchema>> | null = null;
 
@@ -46,6 +51,11 @@ function getDB(): Promise<IDBPDatabase<AsistenciaDBSchema>> {
         }
         if (!db.objectStoreNames.contains("inscripciones")) {
           db.createObjectStore("inscripciones", { keyPath: "v_IdLocal" });
+        }
+        if (!db.objectStoreNames.contains("calificaciones")) {
+          db.createObjectStore("calificaciones", {
+            keyPath: "i_CveAlumnoAgenda",
+          });
         }
       },
     });
@@ -89,25 +99,62 @@ function normalizarNomina(nomina: string | null | undefined): string {
  * La cola nunca se borra por una descarga.
  * Vuelve a agregar a los inscritos los alumnos de `inscripciones` que sigan pendientes.
  */
+function aplicarCalificacionEnAlumno(
+  al: AsistenciaAlumno,
+  cal: AsistenciaCalificacion
+): AsistenciaAlumno {
+  const mapaEnt = new Map(
+    cal.Entregables.map((e) => [e.i_CveAgendaEntregable, e.b_Entregado])
+  );
+  const entregables = (al.entregables ?? []).map((e) => {
+    if (!mapaEnt.has(e.i_CveAgendaEntregable)) return e;
+    return {
+      ...e,
+      v_Estatus: (mapaEnt.get(e.i_CveAgendaEntregable)
+        ? "ENTREGADO"
+        : "PENDIENTE") as "ENTREGADO" | "PENDIENTE",
+    };
+  });
+
+  return {
+    ...al,
+    v_EvTeorica: cal.v_EvTeorica,
+    v_EvPractica: cal.v_EvPractica,
+    v_EvFinal: cal.v_EvFinal,
+    entregables,
+  };
+}
+
 export async function reemplazarSesionesRango(
   fechaInicio: string,
   fechaFin: string,
   nuevas: AsistenciaSesion[]
 ): Promise<void> {
   const db = await getDB();
-  const tx = db.transaction(["sesiones", "inscripciones", "cola"], "readwrite");
+  const tx = db.transaction(
+    ["sesiones", "inscripciones", "cola", "calificaciones"],
+    "readwrite"
+  );
   const store = tx.objectStore("sesiones");
   const inscStore = tx.objectStore("inscripciones");
   const colaStore = tx.objectStore("cola");
-  const [existentes, pendientes, colaActual] = await Promise.all([
-    store.getAll(),
-    inscStore.getAll(),
-    colaStore.getAll(),
-  ]);
+  const calStore = tx.objectStore("calificaciones");
+  const [existentes, pendientes, colaActual, calificacionesActuales] =
+    await Promise.all([
+      store.getAll(),
+      inscStore.getAll(),
+      colaStore.getAll(),
+      calStore.getAll(),
+    ]);
 
   const mapaCola = new Map<string, AsistenciaRegistro>();
   for (const reg of colaActual) {
     mapaCola.set(claveCola(reg.i_CveAlumnoAgenda, reg.i_CveAgendaDetalle), reg);
+  }
+
+  const mapaCalif = new Map<number, AsistenciaCalificacion>();
+  for (const cal of calificacionesActuales) {
+    mapaCalif.set(cal.i_CveAlumnoAgenda, cal);
   }
 
   for (const s of existentes) {
@@ -133,19 +180,26 @@ export async function reemplazarSesionesRango(
       }
     }
 
-    const inscritosConCola = inscritos.map((al) => {
+    const inscritosActualizados = inscritos.map((al) => {
+      let resultado = al;
       const enCola = mapaCola.get(
         claveCola(al.i_CveAlumnoAgenda, s.i_CveAgendaDetalle)
       );
-      if (!enCola) return al;
-      return {
-        ...al,
-        b_Asistio: enCola.b_Asistio,
-        d_FechaCaptura: enCola.d_FechaCaptura,
-      };
+      if (enCola) {
+        resultado = {
+          ...resultado,
+          b_Asistio: enCola.b_Asistio,
+          d_FechaCaptura: enCola.d_FechaCaptura,
+        };
+      }
+      const cal = mapaCalif.get(al.i_CveAlumnoAgenda);
+      if (cal) {
+        resultado = aplicarCalificacionEnAlumno(resultado, cal);
+      }
+      return resultado;
     });
 
-    await store.put({ ...s, inscritos: inscritosConCola });
+    await store.put({ ...s, inscritos: inscritosActualizados });
   }
 
   await tx.done;
@@ -423,4 +477,84 @@ export async function aplicarResultadoInscripcionRechazado(
 
   await inscStore.delete(v_IdLocal);
   await tx.done;
+}
+
+export async function obtenerCalificaciones(): Promise<
+  AsistenciaCalificacion[]
+> {
+  const db = await getDB();
+  return db.getAll("calificaciones");
+}
+
+export async function guardarCalificaciones(
+  lista: AsistenciaCalificacion[]
+): Promise<void> {
+  if (lista.length === 0) return;
+  const db = await getDB();
+  const tx = db.transaction("calificaciones", "readwrite");
+  const store = tx.objectStore("calificaciones");
+  for (const item of lista) {
+    await store.put(item);
+  }
+  await tx.done;
+}
+
+export async function aplicarCalificacionesOkEnSesiones(
+  lista: AsistenciaCalificacion[]
+): Promise<void> {
+  if (lista.length === 0) return;
+  const db = await getDB();
+  const tx = db.transaction("sesiones", "readwrite");
+  const store = tx.objectStore("sesiones");
+  const todas = await store.getAll();
+
+  const porCurso = new Map<number, Map<number, AsistenciaCalificacion>>();
+  for (const cal of lista) {
+    let mapa = porCurso.get(cal.i_CveServAgendaDet);
+    if (!mapa) {
+      mapa = new Map<number, AsistenciaCalificacion>();
+      porCurso.set(cal.i_CveServAgendaDet, mapa);
+    }
+    mapa.set(cal.i_CveAlumnoAgenda, cal);
+  }
+
+  for (const s of todas) {
+    const mapa = porCurso.get(s.i_CveServAgendaDet);
+    if (!mapa) continue;
+    let modificado = false;
+    const inscritos = (s.inscritos ?? []).map((al) => {
+      const cal = mapa.get(al.i_CveAlumnoAgenda);
+      if (!cal) return al;
+      modificado = true;
+      return aplicarCalificacionEnAlumno(al, cal);
+    });
+    if (modificado) {
+      await store.put({ ...s, inscritos });
+    }
+  }
+
+  await tx.done;
+}
+
+export async function eliminarCalificacionesSincronizadas(
+  enviadas: AsistenciaCalificacion[]
+): Promise<void> {
+  if (enviadas.length === 0) return;
+  const db = await getDB();
+  const tx = db.transaction("calificaciones", "readwrite");
+  const store = tx.objectStore("calificaciones");
+  for (const env of enviadas) {
+    const actual = await store.get(env.i_CveAlumnoAgenda);
+    if (actual && actual.d_FechaCaptura === env.d_FechaCaptura) {
+      await store.delete(env.i_CveAlumnoAgenda);
+    }
+  }
+  await tx.done;
+}
+
+export async function eliminarCalificacion(
+  i_CveAlumnoAgenda: number
+): Promise<void> {
+  const db = await getDB();
+  await db.delete("calificaciones", i_CveAlumnoAgenda);
 }

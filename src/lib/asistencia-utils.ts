@@ -3,11 +3,88 @@ import { claveCola } from "@/lib/asistencia-db";
 import { fechaLocalYYYYMMDD } from "@/services/asistencia.service";
 import type {
   AsistenciaAlumno,
+  AsistenciaCalificacion,
   AsistenciaRegistro,
   AsistenciaSesion,
   CursoAsistenciaDia,
   EstadoSesion,
 } from "@/types/asistencia";
+
+export function asistenciaCompleta(
+  curso: CursoAsistenciaDia,
+  cola: AsistenciaRegistro[]
+): boolean {
+  const mapaCola = obtenerMapaCola(cola);
+  for (const s of curso.sesiones) {
+    for (const al of s.inscritos ?? []) {
+      if (obtenerValorAsistencia(al, s.i_CveAgendaDetalle, mapaCola) === null) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// Todos los inscritos (id > 0) tienen EV final (tomando primero la calificación local pendiente)
+export function todosConEvFinal(
+  curso: CursoAsistenciaDia,
+  calificaciones: AsistenciaCalificacion[]
+): boolean {
+  const alumnos = (curso.sesionEnPuerta.inscritos ?? []).filter(
+    (a) => a.i_CveAlumnoAgenda > 0
+  );
+  if (alumnos.length === 0) return false;
+  const mapa = new Map(calificaciones.map((c) => [c.i_CveAlumnoAgenda, c]));
+  return alumnos.every((a) => {
+    const local = mapa.get(a.i_CveAlumnoAgenda);
+    const final = local ? local.v_EvFinal : a.v_EvFinal;
+    return final === "APROBADO" || final === "NO APROBADO";
+  });
+}
+
+// Asistencia de todos en todas las sesiones (asistió o falta; ninguno en null), incluidas las de otros días
+export function asistenciaCompletaCurso(
+  curso: CursoAsistenciaDia,
+  cola: AsistenciaRegistro[]
+): boolean {
+  return (
+    (curso.sesionEnPuerta.i_PendientesOtrosDias ?? 0) === 0 &&
+    asistenciaCompleta(curso, cola)
+  );
+}
+
+export function puedeCalificar(
+  curso: CursoAsistenciaDia,
+  cola: AsistenciaRegistro[],
+  calificaciones: AsistenciaCalificacion[]
+): boolean {
+  return (
+    asistenciaCompletaCurso(curso, cola) ||
+    todosConEvFinal(curso, calificaciones)
+  );
+}
+
+export function cursoTerminado(
+  curso: CursoAsistenciaDia,
+  ahora: Date
+): boolean {
+  const fin = curso.sesionEnPuerta.d_FinCurso;
+  return !!fin && ahora >= new Date(fin);
+}
+
+export function estadoCalificacionCurso(
+  curso: CursoAsistenciaDia,
+  calificaciones: AsistenciaCalificacion[],
+  ahora: Date
+): "calificado" | "pendiente" | "en_curso" | "sin_alumnos" {
+  const alumnos = (curso.sesionEnPuerta.inscritos ?? []).filter(
+    (a) => a.i_CveAlumnoAgenda > 0
+  );
+  if (alumnos.length === 0) return "sin_alumnos";
+  if (todosConEvFinal(curso, calificaciones)) return "calificado";
+  if (!cursoTerminado(curso, ahora)) return "en_curso";
+  return "pendiente";
+}
 
 export function obtenerEstadoSesion(
   s: AsistenciaSesion,

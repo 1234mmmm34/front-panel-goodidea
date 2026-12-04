@@ -40,6 +40,8 @@ interface DateRangePickerPopoverProps {
   className?: string;
   style?: React.CSSProperties;
   enPortal?: boolean;
+  formatoCorto?: boolean;
+  labelOverride?: string;
 }
 
 export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
@@ -51,13 +53,20 @@ export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
   className,
   style,
   enPortal = false,
+  formatoCorto = false,
+  labelOverride,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
-  const [portalPos, setPortalPos] = useState<{ top: number; left: number }>({
+  const [portalPos, setPortalPos] = useState<{
+    top: number;
+    left: number;
+    esMovil: boolean;
+  }>({
     top: 0,
     left: 0,
+    esMovil: false,
   });
 
   // Parse initial dates or fallback to today
@@ -91,19 +100,24 @@ export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return;
 
-    const anchoPopover = popoverRef.current?.offsetWidth || 700;
-    const alturaPopover = popoverRef.current?.offsetHeight || 420;
+    const esMovil = window.innerWidth < 768;
+    const anchoPopover = esMovil
+      ? window.innerWidth - 32
+      : popoverRef.current?.offsetWidth || 700;
+    const alturaPopover = Math.min(
+      popoverRef.current?.offsetHeight || 420,
+      Math.floor(window.innerHeight * 0.8)
+    );
 
     let top = rect.bottom + 8;
     if (top + alturaPopover > window.innerHeight - 8) {
       top = Math.max(8, rect.top - alturaPopover - 8);
     }
 
-    const left = Math.max(
-      8,
-      Math.min(rect.left, window.innerWidth - anchoPopover - 8)
-    );
-    setPortalPos({ top, left });
+    const left = esMovil
+      ? 16
+      : Math.max(8, Math.min(rect.left, window.innerWidth - anchoPopover - 8));
+    setPortalPos({ top, left, esMovil });
   }, []);
 
   useLayoutEffect(() => {
@@ -336,12 +350,21 @@ export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
   };
 
   // Label text for button trigger
+  const formatearEtiqueta = (iso: string) => {
+    const completo = formatearFechaTexto(iso);
+    if (!formatoCorto) return completo;
+    return completo.replace(/\/\d{4}$/, "");
+  };
+
   const labelTexto =
-    fechaInicio && fechaFin
-      ? `${formatearFechaTexto(fechaInicio)} - ${formatearFechaTexto(fechaFin)}`
+    labelOverride ??
+    (fechaInicio && fechaFin
+      ? formatoCorto
+        ? `${formatearEtiqueta(fechaInicio)} – ${formatearEtiqueta(fechaFin)}`
+        : `${formatearEtiqueta(fechaInicio)} - ${formatearEtiqueta(fechaFin)}`
       : fechaInicio
-      ? formatearFechaTexto(fechaInicio)
-      : (placeholder || "Seleccionar rango");
+      ? formatearEtiqueta(fechaInicio)
+      : placeholder || "Seleccionar rango");
 
   return (
     <div
@@ -357,9 +380,10 @@ export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
           display: "flex",
           alignItems: "center",
           gap: "8px",
-          height: "32px",
+          height: style?.height ? String(style.height) : "32px",
+          whiteSpace: "nowrap",
           padding: "6px 14px",
-          borderRadius: "20px",
+          borderRadius: formatoCorto ? "999px" : "20px",
           border: "1px solid #d0dce8",
           backgroundColor: "#ffffff",
           color: "#334155",
@@ -407,6 +431,7 @@ export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
 
       {/* Popover Dropdown Card */}
       {isOpen && (() => {
+        const esMovilPortal = enPortal && portalPos.esMovil;
         const popoverCard = (
           <div
             ref={popoverRef}
@@ -421,20 +446,24 @@ export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
               boxShadow: "0 20px 45px -10px rgba(0, 0, 0, 0.15)",
               display: "flex",
               flexDirection: "column",
-              overflow: "hidden",
-              minWidth: "700px",
+              overflow: esMovilPortal ? "auto" : "hidden",
+              width: esMovilPortal ? "calc(100vw - 32px)" : undefined,
+              minWidth: esMovilPortal ? 0 : "700px",
+              maxHeight: esMovilPortal ? "80vh" : undefined,
             }}
           >
           {/* Main Body: Presets + Calendars */}
-          <div style={{ display: "flex", flexDirection: "row" }}>
+          <div style={{ display: "flex", flexDirection: esMovilPortal ? "column" : "row" }}>
             {/* Presets Sidebar */}
             <div
               style={{
-                width: "160px",
-                borderRight: "1px solid #f1f5f9",
-                padding: "16px 12px",
+                width: esMovilPortal ? "100%" : "160px",
+                borderRight: esMovilPortal ? "none" : "1px solid #f1f5f9",
+                borderBottom: esMovilPortal ? "1px solid #f1f5f9" : "none",
+                padding: esMovilPortal ? "10px 12px" : "16px 12px",
                 display: "flex",
-                flexDirection: "column",
+                flexDirection: esMovilPortal ? "row" : "column",
+                flexWrap: esMovilPortal ? "wrap" : "nowrap",
                 gap: "4px",
                 backgroundColor: "#fafafa",
               }}
@@ -475,7 +504,7 @@ export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
             </div>
 
             {/* Calendars Main Area */}
-            <div style={{ flex: 1, padding: "20px 24px", display: "flex", flexDirection: "column", gap: "16px" }}>
+            <div style={{ flex: 1, padding: esMovilPortal ? "14px 14px" : "20px 24px", display: "flex", flexDirection: "column", gap: "14px" }}>
               {/* Date Input Boxes */}
               <div style={{ display: "flex", gap: "16px" }}>
                 <div style={{ flex: 1 }}>
@@ -517,7 +546,7 @@ export const DateRangePickerPopover: React.FC<DateRangePickerPopoverProps> = ({
               </div>
 
               {/* Month Navigation & Dual Calendar Grids */}
-              <div style={{ display: "flex", gap: "24px" }}>
+              <div style={{ display: "flex", flexDirection: esMovilPortal ? "column" : "row", alignItems: esMovilPortal ? "center" : undefined, gap: esMovilPortal ? "16px" : "24px" }}>
                 {/* Left Month Block */}
                 <div>
                   <div

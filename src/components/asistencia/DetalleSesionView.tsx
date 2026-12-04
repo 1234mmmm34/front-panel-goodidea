@@ -2,15 +2,18 @@
 
 import React, { useMemo, useState } from "react";
 import { useToast } from "@/context/ToastContext";
+import { CalificacionCursoTab } from "@/components/asistencia/CalificacionCursoTab";
 import {
   formatearFechaVisible,
   formatearHoraLocal,
   obtenerEstadoSesion,
   obtenerMapaCola,
   obtenerValorAsistencia,
+  puedeCalificar,
 } from "@/lib/asistencia-utils";
 import type {
   AsistenciaAlumno,
+  AsistenciaCalificacion,
   AsistenciaRegistro,
   AsistenciaSesion,
   CursoAsistenciaDia,
@@ -19,7 +22,11 @@ import type {
 interface Props {
   curso: CursoAsistenciaDia;
   cola: AsistenciaRegistro[];
+  calificacionesPendientes: AsistenciaCalificacion[];
   ahora: Date;
+  vistaCurso: "asistencia" | "calificacion";
+  onCambiarVistaCurso: (vista: "asistencia" | "calificacion") => void;
+  onSeleccionarTabCalificacion: () => void;
   onMarcarAlumno: (
     i_CveAgendaDetalle: number,
     i_CveAlumnoAgenda: number,
@@ -30,20 +37,29 @@ interface Props {
     alumnosIds: number[],
     b_Asistio: boolean
   ) => void;
+  onGuardarCalificaciones: (
+    nuevas: AsistenciaCalificacion[]
+  ) => Promise<void> | void;
 }
 
 export const DetalleSesionView: React.FC<Props> = ({
   curso,
   cola,
+  calificacionesPendientes,
   ahora,
+  vistaCurso,
+  onCambiarVistaCurso,
+  onSeleccionarTabCalificacion,
   onMarcarAlumno,
   onMarcarVarios,
+  onGuardarCalificaciones,
 }) => {
   const { confirmModal } = useToast();
   const [sesionActivaId, setSesionActivaId] = useState<number>(
     curso.sesionEnPuerta.i_CveAgendaDetalle
   );
   const [busqueda, setBusqueda] = useState<string>("");
+  const sePuedeCalificar = puedeCalificar(curso, cola, calificacionesPendientes);
 
   const sesionActiva: AsistenciaSesion = useMemo(() => {
     return (
@@ -55,6 +71,27 @@ export const DetalleSesionView: React.FC<Props> = ({
   const estado = obtenerEstadoSesion(sesionActiva, ahora);
   const habilitada = estado === "HABILITADA";
   const mapaCola = useMemo(() => obtenerMapaCola(cola), [cola]);
+
+  const motivoNoCalifica = useMemo(() => {
+    if (sePuedeCalificar) return undefined;
+    const pendientesDia = new Set<number>();
+    for (const s of curso.sesiones) {
+      for (const al of s.inscritos ?? []) {
+        if (
+          obtenerValorAsistencia(al, s.i_CveAgendaDetalle, mapaCola) === null
+        ) {
+          pendientesDia.add(al.i_CveAlumnoAgenda);
+        }
+      }
+    }
+    if (pendientesDia.size > 0) {
+      return `Falta tomar asistencia a ${pendientesDia.size} alumno(s)`;
+    }
+    if ((curso.sesionEnPuerta.i_PendientesOtrosDias ?? 0) > 0) {
+      return "Falta tomar asistencia en otras sesiones del curso";
+    }
+    return undefined;
+  }, [sePuedeCalificar, curso, mapaCola]);
 
   const inscritos = useMemo(() => sesionActiva.inscritos ?? [], [sesionActiva]);
 
@@ -289,8 +326,16 @@ export const DetalleSesionView: React.FC<Props> = ({
           </span>
         </div>
 
+        {/* Aviso si aún no se puede calificar */}
+        {!sePuedeCalificar && motivoNoCalifica && (
+          <div style={{ fontSize: "12px", color: "#64748b", paddingTop: "2px" }}>
+            <i className="bi bi-award" style={{ marginRight: "5px" }} />
+            {motivoNoCalifica}
+          </div>
+        )}
+
         {/* Banner solo lectura */}
-        {!habilitada && (
+        {!habilitada && vistaCurso === "asistencia" && (
           <div
             style={{
               marginTop: "4px",
@@ -320,6 +365,102 @@ export const DetalleSesionView: React.FC<Props> = ({
         )}
       </div>
 
+      {/* Pestañas Asistencia / Calificación (fijas arriba al hacer scroll) */}
+      <div
+        style={{
+          position: "sticky",
+          top: 0,
+          zIndex: 5,
+          backgroundColor: "#f1f5f9",
+          padding: "4px 0",
+        }}
+      >
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr",
+            gap: "6px",
+            backgroundColor: "#e2e8f0",
+            padding: "4px",
+            borderRadius: "12px",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => onCambiarVistaCurso("asistencia")}
+            style={{
+              height: "40px",
+              borderRadius: "8px",
+              border: "none",
+              backgroundColor:
+                vistaCurso === "asistencia" ? "#ffffff" : "transparent",
+              color: vistaCurso === "asistencia" ? "#0f172a" : "#475569",
+              fontSize: "13px",
+              fontWeight: 600,
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: "6px",
+              boxShadow:
+                vistaCurso === "asistencia"
+                  ? "0 1px 3px rgba(15, 23, 42, 0.08)"
+                  : "none",
+            }}
+          >
+            <i className="bi bi-check2-square" />
+            <span>Asistencia</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!sePuedeCalificar}
+            title={motivoNoCalifica}
+            onClick={() => {
+              if (sePuedeCalificar) {
+                onSeleccionarTabCalificacion();
+              }
+            }}
+            style={{
+              height: "40px",
+              borderRadius: "8px",
+              border: "none",
+              backgroundColor:
+                vistaCurso === "calificacion" ? "#ffffff" : "transparent",
+              color: !sePuedeCalificar
+                ? "#94a3b8"
+                : vistaCurso === "calificacion"
+                ? "#0f172a"
+                : "#475569",
+              fontSize: "13px",
+              fontWeight: 600,
+              opacity: sePuedeCalificar ? 1 : 0.6,
+              cursor: sePuedeCalificar ? "pointer" : "not-allowed",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: "6px",
+              boxShadow:
+                vistaCurso === "calificacion"
+                  ? "0 1px 3px rgba(15, 23, 42, 0.08)"
+                  : "none",
+            }}
+          >
+            <i className="bi bi-award" />
+            <span>Calificación</span>
+          </button>
+        </div>
+      </div>
+
+      {sePuedeCalificar && vistaCurso === "calificacion" ? (
+        <CalificacionCursoTab
+          key={curso.i_CveServAgendaDet}
+          curso={curso}
+          calificacionesPendientes={calificacionesPendientes}
+          onGuardarCalificaciones={onGuardarCalificaciones}
+        />
+      ) : (
+        <>
       {/* Contadores */}
       <div
         style={{
@@ -675,6 +816,8 @@ export const DetalleSesionView: React.FC<Props> = ({
         alumno, el curso queda como asistió únicamente cuando asiste a todas las
         sesiones.
       </div>
+        </>
+      )}
     </div>
   );
 };

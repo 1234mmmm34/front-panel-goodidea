@@ -3,20 +3,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, UserPlus } from "lucide-react";
 import { useNetwork } from "@/context/NetworkContext";
+import { useToast } from "@/context/ToastContext";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { BannerRechazados } from "@/components/asistencia/BannerRechazados";
 import { CursoAsistenciaCard } from "@/components/asistencia/CursoAsistenciaCard";
 import { DetalleSesionView } from "@/components/asistencia/DetalleSesionView";
 import { ModalAgregarAlumnoCurso } from "@/components/asistencia/ModalAgregarAlumnoCurso";
+import { DateRangePickerPopover } from "@/components/ui/DateRangePickerPopover";
 import {
+  aplicarCalificacionesOkEnSesiones,
   aplicarRegistrosOkEnSesiones,
   aplicarResultadoInscripcionOK,
   aplicarResultadoInscripcionRechazado,
   claveCola,
+  eliminarCalificacion,
+  eliminarCalificacionesSincronizadas,
   eliminarDeColaSincronizados,
+  guardarCalificaciones,
   guardarEnCola,
   guardarUltimaDescarga,
   guardarVariosEnCola,
+  obtenerCalificaciones,
   obtenerCola,
   obtenerInscripciones,
   obtenerTodasSesiones,
@@ -25,14 +32,20 @@ import {
 } from "@/lib/asistencia-db";
 import {
   agruparCursosPorDia,
+  asistenciaCompletaCurso,
+  estadoCalificacionCurso,
   formatearActualizado,
+  formatearFechaVisible,
+  puedeCalificar,
 } from "@/lib/asistencia-utils";
+import { formatearFechaTexto } from "@/lib/date-utils";
 import {
   AsistenciaService,
   fechaLocalSinZona,
   fechaLocalYYYYMMDD,
 } from "@/services/asistencia.service";
 import type {
+  AsistenciaCalificacion,
   AsistenciaInscripcion,
   AsistenciaInscripcionLocal,
   AsistenciaRechazoItem,
@@ -53,19 +66,36 @@ function obtenerHoyYManana() {
 
 export default function AsistenciaPage() {
   const { online } = useNetwork();
+  const { toast, confirmModal } = useToast();
   const [sesiones, setSesiones] = useState<AsistenciaSesion[]>([]);
+  const [sesionesRango, setSesionesRango] = useState<AsistenciaSesion[] | null>(
+    null
+  );
   const [cola, setCola] = useState<AsistenciaRegistro[]>([]);
   const [inscripciones, setInscripciones] = useState<AsistenciaInscripcionLocal[]>([]);
+  const [calificaciones, setCalificaciones] = useState<AsistenciaCalificacion[]>([]);
+  const [vistaCurso, setVistaCurso] = useState<"asistencia" | "calificacion">(
+    "asistencia"
+  );
   const [ultimaDescarga, setUltimaDescarga] = useState<string | null>(null);
   const [cargandoInicial, setCargandoInicial] = useState<boolean>(true);
   const [sincronizando, setSincronizando] = useState<boolean>(false);
   const [rechazados, setRechazados] = useState<AsistenciaRechazoItem[]>([]);
   const [modalAgregarAbierto, setModalAgregarAbierto] = useState<boolean>(false);
 
-  const [{ hoy, manana }] = useState(obtenerHoyYManana);
-  const [diaSeleccionado, setDiaSeleccionado] = useState<string>(hoy);
+  const [{ hoy }] = useState(obtenerHoyYManana);
+  const [rango, setRango] = useState<{ ini: string; fin: string }>(() => ({
+    ini: hoy,
+    fin: hoy,
+  }));
+  const [filtroCalificacion, setFiltroCalificacion] = useState<
+    "todos" | "calificados" | "pendientes"
+  >("todos");
   const [busqueda, setBusqueda] = useState<string>("");
   const [cursoSeleccionadoId, setCursoSeleccionadoId] = useState<number | null>(
+    null
+  );
+  const [cursoSeleccionadoDia, setCursoSeleccionadoDia] = useState<string | null>(
     null
   );
   const [ahora, setAhora] = useState<Date>(() => new Date());
@@ -73,36 +103,77 @@ export default function AsistenciaPage() {
   const sincronizandoRef = useRef<boolean>(false);
   const pendienteResincronizarRef = useRef<boolean>(false);
   const sincronizarColaRef = useRef<(() => Promise<boolean>) | null>(null);
+  const rangoRef = useRef<{ ini: string; fin: string }>({ ini: hoy, fin: hoy });
+  const sesionesRangoRef = useRef<AsistenciaSesion[] | null>(null);
+  const prevAsistenciaCompletaRef = useRef<{
+    cursoId: number | null;
+    completa: boolean;
+  }>({
+    cursoId: null,
+    completa: false,
+  });
+
+  useEffect(() => {
+    rangoRef.current = rango;
+  }, [rango]);
+
+  useEffect(() => {
+    sesionesRangoRef.current = sesionesRango;
+  }, [sesionesRango]);
 
   const cargarEstadoLocal = useCallback(async () => {
-    const [ses, col, insc, meta] = await Promise.all([
+    const [ses, col, insc, cal, meta] = await Promise.all([
       obtenerTodasSesiones(),
       obtenerCola(),
       obtenerInscripciones(),
+      obtenerCalificaciones(),
       obtenerUltimaDescarga(),
     ]);
     setSesiones(ses);
     setCola(col);
     setInscripciones(insc);
+    setCalificaciones(cal);
     setUltimaDescarga(meta);
+  }, []);
+
+  const refrescarSesionesRangoActual = useCallback(async () => {
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    const rangoActivo = rangoRef.current;
+    try {
+      const nuevas = await AsistenciaService.obtenerPaquete(
+        rangoActivo.ini,
+        rangoActivo.fin
+      );
+      setSesionesRango(nuevas);
+    } catch {
+      // Si falla la red, se conserva el estado actual o IndexedDB
+    }
   }, []);
 
   /**
    * Sincroniza primero inscripciones pendientes y después la cola de asistencia.
    * Tanto OK como RECHAZADO se quitan de sus colas; los rechazados se muestran al usuario.
    */
-  const sincronizarCola = useCallback(async (): Promise<boolean> => {
+  const sincronizarCola = useCallback(
+    async (opciones?: { omitirRefrescoRango?: boolean }): Promise<boolean> => {
     if (typeof navigator !== "undefined" && !navigator.onLine) return false;
     if (sincronizandoRef.current) {
       pendienteResincronizarRef.current = true;
       return false;
     }
 
-    const [inscActuales, colaInicial] = await Promise.all([
+    const [inscActuales, colaInicial, califInicial] = await Promise.all([
       obtenerInscripciones(),
       obtenerCola(),
+      obtenerCalificaciones(),
     ]);
-    if (inscActuales.length === 0 && colaInicial.length === 0) return true;
+    if (
+      inscActuales.length === 0 &&
+      colaInicial.length === 0 &&
+      califInicial.length === 0
+    ) {
+      return true;
+    }
 
     sincronizandoRef.current = true;
     setSincronizando(true);
@@ -248,6 +319,133 @@ export default function AsistenciaPage() {
         const insc = await obtenerInscripciones();
         setInscripciones(insc);
       }
+
+      // 3. Enviar calificaciones pendientes con id positivo
+      const califActuales = await obtenerCalificaciones();
+      const califSincronizables = califActuales.filter(
+        (c) => c.i_CveAlumnoAgenda > 0
+      );
+
+      if (califSincronizables.length > 0) {
+        const sesionesLocales = await obtenerTodasSesiones();
+        const resultadosCalif = await AsistenciaService.calificarAlumnos(
+          califSincronizables
+        );
+
+        const idsRechazados = new Set<number>();
+        const rechazosCalif: AsistenciaRechazoItem[] = [];
+
+        for (const r of resultadosCalif) {
+          if (r.v_Estatus === "RECHAZADO") {
+            const idAl = r.i_CveAlumnoAgenda;
+            if (idAl != null) {
+              idsRechazados.add(idAl);
+              await eliminarCalificacion(idAl);
+            }
+            const calLocal = califSincronizables.find(
+              (c) => c.i_CveAlumnoAgenda === idAl
+            );
+            const sesCurso = sesionesLocales.find(
+              (s) =>
+                (calLocal &&
+                  s.i_CveServAgendaDet === calLocal.i_CveServAgendaDet) ||
+                (s.inscritos ?? []).some((al) => al.i_CveAlumnoAgenda === idAl)
+            );
+            const alLocal = sesCurso?.inscritos.find(
+              (al) => al.i_CveAlumnoAgenda === idAl
+            );
+            rechazosCalif.push({
+              tipo: "calificacion",
+              v_Motivo: r.v_Motivo,
+              i_CveAlumnoAgenda: idAl,
+              i_CveServAgendaDet: sesCurso?.i_CveServAgendaDet ?? null,
+              v_Nomina: alLocal?.v_Nomina ?? null,
+              v_Nombre: alLocal?.v_Nombre ?? null,
+              v_Servicio: sesCurso?.v_Servicio ?? null,
+            });
+          }
+        }
+
+        const califOk = califSincronizables.filter(
+          (c) => !idsRechazados.has(c.i_CveAlumnoAgenda)
+        );
+
+        if (califOk.length > 0) {
+          await aplicarCalificacionesOkEnSesiones(califOk);
+          const porCurso = new Map<number, Map<number, AsistenciaCalificacion>>();
+          for (const c of califOk) {
+            let m = porCurso.get(c.i_CveServAgendaDet);
+            if (!m) {
+              m = new Map<number, AsistenciaCalificacion>();
+              porCurso.set(c.i_CveServAgendaDet, m);
+            }
+            m.set(c.i_CveAlumnoAgenda, c);
+          }
+          setSesiones((prev) =>
+            prev.map((s) => {
+              const mapa = porCurso.get(s.i_CveServAgendaDet);
+              if (!mapa) return s;
+              let modificado = false;
+              const inscritos = (s.inscritos ?? []).map((al) => {
+                const c = mapa.get(al.i_CveAlumnoAgenda);
+                if (!c) return al;
+                modificado = true;
+                const mapaEnt = new Map(
+                  c.Entregables.map((e) => [
+                    e.i_CveAgendaEntregable,
+                    e.b_Entregado,
+                  ])
+                );
+                return {
+                  ...al,
+                  v_EvTeorica: c.v_EvTeorica,
+                  v_EvPractica: c.v_EvPractica,
+                  v_EvFinal: c.v_EvFinal,
+                  entregables: (al.entregables ?? []).map((e) =>
+                    mapaEnt.has(e.i_CveAgendaEntregable)
+                      ? {
+                          ...e,
+                          v_Estatus: (mapaEnt.get(e.i_CveAgendaEntregable)
+                            ? "ENTREGADO"
+                            : "PENDIENTE") as "ENTREGADO" | "PENDIENTE",
+                        }
+                      : e
+                  ),
+                };
+              });
+              return modificado ? { ...s, inscritos } : s;
+            })
+          );
+          await eliminarCalificacionesSincronizadas(califOk);
+        }
+
+        const mapaEnviadasCal = new Map<number, AsistenciaCalificacion>();
+        for (const c of califSincronizables) {
+          mapaEnviadasCal.set(c.i_CveAlumnoAgenda, c);
+        }
+        setCalificaciones((prev) =>
+          prev.filter((item) => {
+            if (idsRechazados.has(item.i_CveAlumnoAgenda)) return false;
+            const env = mapaEnviadasCal.get(item.i_CveAlumnoAgenda);
+            if (!env) return true;
+            return item.d_FechaCaptura !== env.d_FechaCaptura;
+          })
+        );
+
+        if (rechazosCalif.length > 0) {
+          setRechazados((prev) => [...prev, ...rechazosCalif]);
+        }
+      }
+
+      if (
+        !opciones?.omitirRefrescoRango &&
+        sesionesRangoRef.current !== null &&
+        typeof navigator !== "undefined" &&
+        navigator.onLine
+      ) {
+        await refrescarSesionesRangoActual();
+      }
+
       return true;
     } catch {
       // Error de red: las colas se conservan, sin toast repetitivo
@@ -263,7 +461,7 @@ export default function AsistenciaPage() {
         void sincronizarColaRef.current?.();
       }
     }
-  }, []);
+  }, [refrescarSesionesRangoActual]);
 
   useEffect(() => {
     sincronizarColaRef.current = sincronizarCola;
@@ -271,6 +469,7 @@ export default function AsistenciaPage() {
 
   /**
    * Descarga paquete de hoy y mañana y actualiza IndexedDB (sin borrar la cola).
+   * Si hay un rango activo en memoria o fuera de hoy..mañana, refresca sesionesRango sin guardar en IndexedDB.
    */
   const descargarPaquete = useCallback(async () => {
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
@@ -278,20 +477,30 @@ export default function AsistenciaPage() {
       const { hoy: fHoy, manana: fManana } = obtenerHoyYManana();
       const nuevas = await AsistenciaService.obtenerPaquete(fHoy, fManana);
       await reemplazarSesionesRango(fHoy, fManana, nuevas);
+
+      const rangoActivo = rangoRef.current;
+      if (
+        sesionesRangoRef.current !== null ||
+        rangoActivo.ini < fHoy ||
+        rangoActivo.fin > fManana
+      ) {
+        await refrescarSesionesRangoActual();
+      }
+
       const fechaDesc = fechaLocalSinZona();
       await guardarUltimaDescarga(fechaDesc);
       await cargarEstadoLocal();
     } catch {
       // Error de red: se mantienen los datos locales
     }
-  }, [cargarEstadoLocal]);
+  }, [cargarEstadoLocal, refrescarSesionesRangoActual]);
 
   /**
    * Flujo completo: primero sincronizar la cola, después descargar paquete.
    */
   const sincronizarYDescargar = useCallback(async () => {
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
-    await sincronizarCola();
+    await sincronizarCola({ omitirRefrescoRango: true });
     await descargarPaquete();
   }, [sincronizarCola, descargarPaquete]);
 
@@ -322,12 +531,15 @@ export default function AsistenciaPage() {
   // Auto-sincronización cada 60 s si hay conexión y pendientes
   useEffect(() => {
     const interval = setInterval(() => {
-      if (online && (cola.length > 0 || inscripciones.length > 0)) {
+      if (
+        online &&
+        (cola.length > 0 || inscripciones.length > 0 || calificaciones.length > 0)
+      ) {
         sincronizarCola();
       }
     }, 60_000);
     return () => clearInterval(interval);
-  }, [online, cola.length, inscripciones.length, sincronizarCola]);
+  }, [online, cola.length, inscripciones.length, calificaciones.length, sincronizarCola]);
 
   // Actualizar reloj local cada 30 s para transiciones de habilitación
   useEffect(() => {
@@ -335,69 +547,193 @@ export default function AsistenciaPage() {
     return () => clearInterval(timer);
   }, []);
 
-  // Días disponibles en los datos descargados (Hoy / Mañana)
-  const diasDisponibles = useMemo(() => {
-    const setDias = new Set(
-      sesiones.map((s) => (s.d_FechaHoraInicio || "").slice(0, 10))
-    );
-    const opciones: { iso: string; label: string }[] = [];
-    if (setDias.has(hoy) || diaSeleccionado === hoy) {
-      opciones.push({ iso: hoy, label: "Hoy" });
-    }
-    if (setDias.has(manana)) {
-      opciones.push({ iso: manana, label: "Mañana" });
-    }
-    return opciones;
-  }, [sesiones, hoy, manana, diaSeleccionado]);
-
-  // Cards agrupadas por curso para el día seleccionado
-  const cursosDelDia = useMemo(
-    () => agruparCursosPorDia(sesiones, diaSeleccionado, cola, ahora),
-    [sesiones, diaSeleccionado, cola, ahora]
+  const filtrarCursosPorTexto = useCallback(
+    (lista: CursoAsistenciaDia[]) => {
+      const q = busqueda.trim().toLowerCase();
+      if (!q) return lista;
+      return lista.filter((c) => {
+        const texto = [
+          c.v_Servicio,
+          c.v_Empresa,
+          c.v_Planta,
+          c.v_Area,
+          ...c.sesiones.flatMap((s) => [s.v_Titular, s.v_Apoyo]),
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return texto.includes(q);
+      });
+    },
+    [busqueda]
   );
 
-  // Filtro de búsqueda local (curso, empresa, planta, instructor)
-  const cursosFiltrados = useMemo(() => {
-    const q = busqueda.trim().toLowerCase();
-    if (!q) return cursosDelDia;
-    return cursosDelDia.filter((c) => {
-      const texto = [
-        c.v_Servicio,
-        c.v_Empresa,
-        c.v_Planta,
-        c.v_Area,
-        ...c.sesiones.flatMap((s) => [s.v_Titular, s.v_Apoyo]),
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      return texto.includes(q);
+  const filtrarCursosPorCalificacion = useCallback(
+    (lista: CursoAsistenciaDia[]) => {
+      if (filtroCalificacion === "todos") return lista;
+      return lista.filter((c) => {
+        const est = estadoCalificacionCurso(c, calificaciones, ahora);
+        if (filtroCalificacion === "calificados") return est === "calificado";
+        return est === "pendiente";
+      });
+    },
+    [filtroCalificacion, calificaciones, ahora]
+  );
+
+  const sesionesVisibles = useMemo(() => {
+    const base = online && sesionesRango !== null ? sesionesRango : sesiones;
+    if (inscripciones.length === 0) return base;
+    const porCurso = new Map<number, AsistenciaInscripcionLocal[]>();
+    for (const insc of inscripciones) {
+      const arr = porCurso.get(insc.i_CveServAgendaDet) ?? [];
+      arr.push(insc);
+      porCurso.set(insc.i_CveServAgendaDet, arr);
+    }
+    return base.map((s) => {
+      const pendientes = porCurso.get(s.i_CveServAgendaDet);
+      if (!pendientes || pendientes.length === 0) return s;
+      const existentes = s.inscritos ?? [];
+      const faltantes = pendientes
+        .filter((p) => {
+          const nom = (p.v_Nomina ?? "").trim().toUpperCase();
+          return !existentes.some(
+            (al) =>
+              al.i_CveAlumnoAgenda === p.i_CveAlumnoAgendaTemp ||
+              (p.v_IdLocal && al.v_IdLocal === p.v_IdLocal) ||
+              (nom && (al.v_Nomina ?? "").trim().toUpperCase() === nom)
+          );
+        })
+        .map((p) => ({
+          i_CveAlumnoAgenda: p.i_CveAlumnoAgendaTemp,
+          v_Nomina: p.v_Nomina,
+          v_Nombre: p.v_Nombre,
+          v_Puesto: p.v_Puesto,
+          b_Asistio: null,
+          d_FechaCaptura: null,
+          v_IdLocal: p.v_IdLocal,
+          b_PendienteInscripcion: true,
+        }));
+      if (faltantes.length === 0) return s;
+      return { ...s, inscritos: [...existentes, ...faltantes] };
     });
-  }, [cursosDelDia, busqueda]);
+  }, [online, sesionesRango, sesiones, inscripciones]);
+
+  // Cursos agrupados por día dentro del rango (día más reciente arriba, sin filtros de select/texto)
+  const cursosPorDiaBase = useMemo(() => {
+    const diasUnicos = Array.from(
+      new Set(
+        sesionesVisibles
+          .map((s) => (s.d_FechaHoraInicio || "").slice(0, 10))
+          .filter((d) => d >= rango.ini && d <= rango.fin)
+      )
+    ).sort((a, b) => b.localeCompare(a));
+
+    return diasUnicos.map((dia) => ({
+      dia,
+      cursos: agruparCursosPorDia(sesionesVisibles, dia, cola, ahora),
+    }));
+  }, [rango, sesionesVisibles, cola, ahora]);
+
+  // Cards filtradas por calificación y texto, agrupadas por día
+  const cursosPorDiaRango = useMemo(() => {
+    return cursosPorDiaBase
+      .map((grupo) => ({
+        dia: grupo.dia,
+        cursos: filtrarCursosPorTexto(
+          filtrarCursosPorCalificacion(grupo.cursos)
+        ),
+      }))
+      .filter((grupo) => grupo.cursos.length > 0);
+  }, [cursosPorDiaBase, filtrarCursosPorCalificacion, filtrarCursosPorTexto]);
 
   const cursoActivo: CursoAsistenciaDia | null = useMemo(() => {
     if (cursoSeleccionadoId === null) return null;
-    return (
-      cursosDelDia.find((c) => c.i_CveServAgendaDet === cursoSeleccionadoId) ||
-      null
-    );
-  }, [cursosDelDia, cursoSeleccionadoId]);
+    if (cursoSeleccionadoDia) {
+      const grupo = cursosPorDiaBase.find(
+        (g) => g.dia === cursoSeleccionadoDia
+      );
+      const match = grupo?.cursos.find(
+        (c) => c.i_CveServAgendaDet === cursoSeleccionadoId
+      );
+      if (match) return match;
+    }
+    for (const g of cursosPorDiaBase) {
+      const match = g.cursos.find(
+        (c) => c.i_CveServAgendaDet === cursoSeleccionadoId
+      );
+      if (match) return match;
+    }
+    return null;
+  }, [cursoSeleccionadoId, cursoSeleccionadoDia, cursosPorDiaBase]);
 
   // Botón "atrás" del navegador o teléfono regresa a la vista de cards
   useEffect(() => {
     const handlePopState = () => {
       setCursoSeleccionadoId(null);
+      setCursoSeleccionadoDia(null);
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
-  const handleSeleccionarCurso = useCallback((curso: CursoAsistenciaDia) => {
-    window.history.pushState(
-      { asistenciaCursoId: curso.i_CveServAgendaDet },
-      ""
-    );
-    setCursoSeleccionadoId(curso.i_CveServAgendaDet);
+  const preguntarCerrarLista = useCallback(
+    () =>
+      confirmModal({
+        title: "Cerrar lista de asistencia",
+        message:
+          "Ya se tomó la asistencia de todos los alumnos. ¿Deseas cerrar la lista y pasar a calificar?",
+        confirmText: "Cerrar lista y calificar",
+        cancelText: "Seguir en asistencia",
+        variant: "primary",
+        onConfirm: () => {
+          setVistaCurso("calificacion");
+        },
+      }),
+    [confirmModal]
+  );
+
+  // Detectar cuando se completa la asistencia estando en la pestaña Asistencia
+  useEffect(() => {
+    const cursoId = cursoActivo?.i_CveServAgendaDet ?? null;
+    const completaAhora = cursoActivo
+      ? asistenciaCompletaCurso(cursoActivo, cola)
+      : false;
+    const prev = prevAsistenciaCompletaRef.current;
+    prevAsistenciaCompletaRef.current = { cursoId, completa: completaAhora };
+
+    if (
+      cursoActivo &&
+      prev.cursoId === cursoId &&
+      !prev.completa &&
+      completaAhora &&
+      vistaCurso === "asistencia"
+    ) {
+      preguntarCerrarLista();
+    }
+  }, [cursoActivo, cola, vistaCurso, preguntarCerrarLista]);
+
+  const handleSeleccionarCurso = useCallback(
+    (curso: CursoAsistenciaDia, dia?: string) => {
+      window.history.pushState(
+        { asistenciaCursoId: curso.i_CveServAgendaDet },
+        ""
+      );
+      const completa = asistenciaCompletaCurso(curso, cola);
+      prevAsistenciaCompletaRef.current = {
+        cursoId: curso.i_CveServAgendaDet,
+        completa,
+      };
+      setCursoSeleccionadoId(curso.i_CveServAgendaDet);
+      setCursoSeleccionadoDia(dia ?? null);
+
+      const puede = puedeCalificar(curso, cola, calificaciones);
+      setVistaCurso(puede ? "calificacion" : "asistencia");
+    },
+    [cola, calificaciones]
+  );
+
+  const handleSeleccionarTabCalificacion = useCallback(() => {
+    setVistaCurso("calificacion");
   }, []);
 
   const handleVolverACursos = useCallback(() => {
@@ -405,8 +741,68 @@ export default function AsistenciaPage() {
       window.history.back();
     } else {
       setCursoSeleccionadoId(null);
+      setCursoSeleccionadoDia(null);
     }
   }, []);
+
+  const handleSeleccionarRango = async (ini: string, fin: string) => {
+    setRango({ ini, fin });
+    if (!online || (typeof navigator !== "undefined" && !navigator.onLine)) {
+      setSesionesRango(null);
+      toast.info("Sin conexión: se muestra lo descargado en el dispositivo");
+      return;
+    }
+    try {
+      const nuevas = await AsistenciaService.obtenerPaquete(ini, fin);
+      setSesionesRango(nuevas);
+    } catch {
+      setSesionesRango(null);
+      toast.info(
+        "No se pudo consultar el rango; se muestra lo descargado en el dispositivo."
+      );
+    }
+  };
+
+  const handleLimpiarRango = () => {
+    setRango({ ini: hoy, fin: hoy });
+    setSesionesRango(null);
+  };
+
+  const esHoyHoy = rango.ini === hoy && rango.fin === hoy;
+  const esUnSoloDia = rango.ini === rango.fin;
+  const textoBotonFecha = esHoyHoy
+    ? "Hoy"
+    : esUnSoloDia
+    ? formatearFechaTexto(rango.ini)
+    : `${formatearFechaTexto(rango.ini).replace(/\/\d{4}$/, "")} – ${formatearFechaTexto(
+        rango.fin
+      ).replace(/\/\d{4}$/, "")}`;
+
+  const mensajeVacio =
+    !online && cursosPorDiaBase.length === 0
+      ? "Sin conexión: solo están disponibles las capacitaciones descargadas en el dispositivo"
+      : filtroCalificacion === "calificados"
+      ? "No hay cursos calificados en estas fechas"
+      : filtroCalificacion === "pendientes"
+      ? "No hay cursos pendientes de calificar en estas fechas"
+      : "No hay capacitaciones en estas fechas";
+
+  const handleGuardarCalificacionesLocal = async (
+    nuevas: AsistenciaCalificacion[]
+  ) => {
+    if (nuevas.length === 0) return;
+    setCalificaciones((prev) => {
+      const mapa = new Map<number, AsistenciaCalificacion>();
+      for (const c of prev) mapa.set(c.i_CveAlumnoAgenda, c);
+      for (const c of nuevas) mapa.set(c.i_CveAlumnoAgenda, c);
+      return Array.from(mapa.values());
+    });
+    await guardarCalificaciones(nuevas);
+    toast.success("Calificaciones guardadas en el dispositivo");
+    if (online) {
+      sincronizarCola();
+    }
+  };
 
   const combinarRegistrosEnCola = (
     prev: AsistenciaRegistro[],
@@ -462,7 +858,8 @@ export default function AsistenciaPage() {
     }
   };
 
-  const totalPendientesSync = cola.length + inscripciones.length;
+  const totalPendientesSync =
+    cola.length + inscripciones.length + calificaciones.length;
   const puedeAgregarAlumno =
     cursoActivo !== null &&
     cursoActivo.sesionEnPuerta.i_NumSesion === 1 &&
@@ -658,13 +1055,18 @@ export default function AsistenciaPage() {
           <DetalleSesionView
             curso={cursoActivo}
             cola={cola}
+            calificacionesPendientes={calificaciones}
             ahora={ahora}
+            vistaCurso={vistaCurso}
+            onCambiarVistaCurso={setVistaCurso}
+            onSeleccionarTabCalificacion={handleSeleccionarTabCalificacion}
             onMarcarAlumno={handleMarcarAlumno}
             onMarcarVarios={handleMarcarVarios}
+            onGuardarCalificaciones={handleGuardarCalificacionesLocal}
           />
         ) : (
           <>
-            {/* Selector de día + Buscador */}
+            {/* Rango de fechas + Select de calificación + Buscador */}
             <div
               style={{
                 display: "flex",
@@ -672,34 +1074,33 @@ export default function AsistenciaPage() {
                 gap: "10px",
               }}
             >
-              {diasDisponibles.length > 0 && (
-                <div style={{ display: "flex", gap: "8px" }}>
-                  {diasDisponibles.map((d) => {
-                    const activo = d.iso === diaSeleccionado;
-                    return (
-                      <button
-                        key={d.iso}
-                        type="button"
-                        onClick={() => setDiaSeleccionado(d.iso)}
-                        style={{
-                          padding: "8px 16px",
-                          borderRadius: "999px",
-                          border: activo
-                            ? "1.5px solid #2B8FCC"
-                            : "1px solid #cbd5e1",
-                          backgroundColor: activo ? "#2B8FCC" : "#ffffff",
-                          color: activo ? "#ffffff" : "#475569",
-                          fontSize: "13px",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        {d.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              <div className="asistencia-filtros-fila">
+                <DateRangePickerPopover
+                  enPortal
+                  formatoCorto
+                  fechaInicio={rango.ini}
+                  fechaFin={rango.fin}
+                  labelOverride={textoBotonFecha}
+                  onChangeRange={handleSeleccionarRango}
+                  onLimpiar={esHoyHoy ? undefined : handleLimpiarRango}
+                  style={{ height: "40px", flexShrink: 0 }}
+                />
+
+                <select
+                  className="asistencia-filtro-calificacion"
+                  value={filtroCalificacion}
+                  onChange={(e) =>
+                    setFiltroCalificacion(
+                      e.target.value as "todos" | "calificados" | "pendientes"
+                    )
+                  }
+                  aria-label="Filtrar por estado de calificación"
+                >
+                  <option value="todos">Todos</option>
+                  <option value="calificados">Calificados</option>
+                  <option value="pendientes">Pendientes de calificar</option>
+                </select>
+              </div>
 
               <div style={{ position: "relative" }}>
                 <i
@@ -746,7 +1147,7 @@ export default function AsistenciaPage() {
               >
                 Cargando capacitaciones...
               </div>
-            ) : cursosFiltrados.length === 0 ? (
+            ) : cursosPorDiaRango.length === 0 ? (
               <div
                 style={{
                   backgroundColor: "#ffffff",
@@ -767,9 +1168,9 @@ export default function AsistenciaPage() {
                     color: "#94a3b8",
                   }}
                 />
-                No hay capacitaciones para este día
+                {mensajeVacio}
               </div>
-            ) : (
+            ) : esUnSoloDia ? (
               <div
                 style={{
                   display: "grid",
@@ -778,12 +1179,61 @@ export default function AsistenciaPage() {
                   gap: "12px",
                 }}
               >
-                {cursosFiltrados.map((curso) => (
+                {cursosPorDiaRango[0].cursos.map((curso) => (
                   <CursoAsistenciaCard
                     key={curso.i_CveServAgendaDet}
                     curso={curso}
-                    onSelect={handleSeleccionarCurso}
+                    cola={cola}
+                    calificacionesPendientes={calificaciones}
+                    ahora={ahora}
+                    onSelect={(c) =>
+                      handleSeleccionarCurso(c, cursosPorDiaRango[0].dia)
+                    }
                   />
+                ))}
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+                {cursosPorDiaRango.map((grupo) => (
+                  <div
+                    key={grupo.dia}
+                    style={{ display: "flex", flexDirection: "column", gap: "10px" }}
+                  >
+                    <div
+                      style={{
+                        position: "sticky",
+                        top: 0,
+                        zIndex: 4,
+                        backgroundColor: "#f1f5f9",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        color: "#334155",
+                        padding: "6px 8px",
+                        borderRadius: "6px",
+                      }}
+                    >
+                      {formatearFechaVisible(grupo.dia)}
+                    </div>
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns:
+                          "repeat(auto-fill, minmax(min(100%, 340px), 1fr))",
+                        gap: "12px",
+                      }}
+                    >
+                      {grupo.cursos.map((curso) => (
+                        <CursoAsistenciaCard
+                          key={`${grupo.dia}-${curso.i_CveServAgendaDet}`}
+                          curso={curso}
+                          cola={cola}
+                          calificacionesPendientes={calificaciones}
+                          ahora={ahora}
+                          onSelect={(c) => handleSeleccionarCurso(c, grupo.dia)}
+                        />
+                      ))}
+                    </div>
+                  </div>
                 ))}
               </div>
             )}

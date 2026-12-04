@@ -1,5 +1,8 @@
 import { apiClient } from "@/lib/api-client";
 import type {
+  AsistenciaCalificacion,
+  AsistenciaCalificacionResultado,
+  AsistenciaCalificarBody,
   AsistenciaInscribirBody,
   AsistenciaInscripcion,
   AsistenciaInscripcionResultado,
@@ -101,6 +104,37 @@ export const AsistenciaService = {
       const body: AsistenciaInscribirBody = { inscripciones: lote };
       const resp = await apiClient.post<AsistenciaInscripcionResultado[]>(
         "asistencia/inscribir",
+        body
+      );
+      if (Array.isArray(resp.data)) {
+        resultados.push(...resp.data);
+      }
+    }
+    return resultados;
+  },
+
+  /**
+   * POST api/asistencia/calificar (en lotes de hasta 2000 calificaciones).
+   * Propaga errores de red para que el orquestador mantenga la cola local intacta.
+   */
+  async calificarAlumnos(
+    calificaciones: AsistenciaCalificacion[]
+  ): Promise<AsistenciaCalificacionResultado[]> {
+    if (calificaciones.length === 0) return [];
+
+    const resultados: AsistenciaCalificacionResultado[] = [];
+    for (let i = 0; i < calificaciones.length; i += MAX_LOTE_SINCRONIZAR) {
+      const lote = calificaciones.slice(i, i + MAX_LOTE_SINCRONIZAR).map((c) => ({
+        i_CveAlumnoAgenda: c.i_CveAlumnoAgenda,
+        v_EvTeorica: c.v_EvTeorica,
+        v_EvPractica: c.v_EvPractica,
+        v_EvFinal: c.v_EvFinal,
+        Entregables: c.Entregables,
+        d_FechaCaptura: normalizarFechaLocalSinZona(c.d_FechaCaptura),
+      }));
+      const body: AsistenciaCalificarBody = { calificaciones: lote };
+      const resp = await apiClient.post<AsistenciaCalificacionResultado[]>(
+        "asistencia/calificar",
         body
       );
       if (Array.isArray(resp.data)) {

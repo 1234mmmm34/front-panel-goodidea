@@ -1377,6 +1377,26 @@ code.font-roboto-mono {
   }
 }
 
+.asistencia-filtros-fila {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.asistencia-filtro-calificacion {
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid #d0dce8;
+  background-color: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 @media (max-width: 767px) {
   .stps-sidebar {
     display: none !important;
@@ -1609,6 +1629,27 @@ code.font-roboto-mono {
   .mobile-network-chip.offline {
     background-color: #fee2e2;
     color: #b91c1c;
+  }
+
+  .asistencia-filtros-fila {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .asistencia-filtros-fila > * {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .asistencia-filtros-fila button {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .asistencia-filtro-calificacion {
+    width: 100%;
+    font-size: 16px;
   }
 }
 

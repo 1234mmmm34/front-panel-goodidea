@@ -17,6 +17,12 @@ export const BannerRechazados: React.FC<Props> = ({
   if (rechazados.length === 0) return null;
 
   const describirRegistro = (r: AsistenciaRechazoItem): string => {
+    if (r.tipo === "calificacion") {
+      const alumnoDesc = [r.v_Nomina, r.v_Nombre].filter(Boolean).join(" ") || `Alumno #${r.i_CveAlumnoAgenda ?? "?"}`;
+      const servicioDesc = r.v_Servicio || "Curso";
+      return `Calificación no guardada · ${alumnoDesc} · ${servicioDesc}`;
+    }
+
     if (r.tipo === "inscripcion") {
       const nombre = r.v_Nombre || r.v_Nomina || "Alumno";
       const curso = r.v_Servicio || (r.i_CveServAgendaDet ? `Curso #${r.i_CveServAgendaDet}` : "Curso");

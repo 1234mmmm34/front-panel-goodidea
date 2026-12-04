@@ -1,16 +1,54 @@
 "use client";
 
 import React from "react";
-import { formatearHoraLocal } from "@/lib/asistencia-utils";
-import type { CursoAsistenciaDia } from "@/types/asistencia";
+import {
+  estadoCalificacionCurso,
+  formatearHoraLocal,
+} from "@/lib/asistencia-utils";
+import type {
+  AsistenciaCalificacion,
+  AsistenciaRegistro,
+  CursoAsistenciaDia,
+} from "@/types/asistencia";
 
 interface Props {
   curso: CursoAsistenciaDia;
+  cola?: AsistenciaRegistro[];
+  calificacionesPendientes?: AsistenciaCalificacion[];
+  ahora?: Date;
   onSelect: (curso: CursoAsistenciaDia) => void;
 }
 
-export const CursoAsistenciaCard: React.FC<Props> = ({ curso, onSelect }) => {
+export const CursoAsistenciaCard: React.FC<Props> = ({
+  curso,
+  calificacionesPendientes = [],
+  ahora = new Date(),
+  onSelect,
+}) => {
   const { sesionEnPuerta, estadoEnPuerta } = curso;
+
+  const badgeCalificacion = (() => {
+    const estado = estadoCalificacionCurso(
+      curso,
+      calificacionesPendientes,
+      ahora
+    );
+    if (estado === "pendiente") {
+      return {
+        texto: "Por calificar",
+        bg: "#fef3c7",
+        color: "#b45309",
+      };
+    }
+    if (estado === "calificado") {
+      return {
+        texto: "Calificado",
+        bg: "#dcfce7",
+        color: "#15803d",
+      };
+    }
+    return null;
+  })();
 
   const badgeEstilo = (() => {
     if (estadoEnPuerta === "HABILITADA") {
@@ -96,24 +134,45 @@ export const CursoAsistenciaCard: React.FC<Props> = ({ curso, onSelect }) => {
           {badgeEstilo.texto}
         </span>
 
-        {curso.sinSincronizar > 0 && (
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "4px",
-              padding: "3px 9px",
-              borderRadius: "999px",
-              fontSize: "11px",
-              fontWeight: 600,
-              backgroundColor: "#fef3c7",
-              color: "#b45309",
-            }}
-          >
-            <i className="bi bi-cloud-upload" />
-            {curso.sinSincronizar} sin sincronizar
-          </span>
-        )}
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+          {badgeCalificacion && (
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "4px",
+                padding: "3px 9px",
+                borderRadius: "999px",
+                fontSize: "11px",
+                fontWeight: 600,
+                backgroundColor: badgeCalificacion.bg,
+                color: badgeCalificacion.color,
+              }}
+            >
+              <i className="bi bi-award" />
+              {badgeCalificacion.texto}
+            </span>
+          )}
+
+          {curso.sinSincronizar > 0 && (
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "4px",
+                padding: "3px 9px",
+                borderRadius: "999px",
+                fontSize: "11px",
+                fontWeight: 600,
+                backgroundColor: "#fef3c7",
+                color: "#b45309",
+              }}
+            >
+              <i className="bi bi-cloud-upload" />
+              {curso.sinSincronizar} sin sincronizar
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Título y empresa */}
